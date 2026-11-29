@@ -32,6 +32,20 @@ if [ "$count" -eq 0 ]; then
   echo "Branding: no app_name string found under chrome/android/java - check the Chromium layout for this version"
 fi
 
+# --- v1.5 (wave 196): sweep lingering brand strings ----------------------
+# The install sheet's "Shortcuts open in Chrome"/"...Chromium" subtitle
+# lives in a desktop-guarded grd the patch set never touches, so sweep it
+# here where every variant is caught regardless of which file holds it.
+swept=0
+while IFS= read -r -d '' f; do
+  if grep -q 'Shortcuts open in Chromium\|Shortcuts open in Chrome' "$f"; then
+    sed -i 's|Shortcuts open in Chromium|Shortcuts open in Aegis|g; s|Shortcuts open in Chrome|Shortcuts open in Aegis|g' "$f"
+    swept=$((swept + 1))
+    echo "Branding: 'Shortcuts open in Aegis' in ${f#"$SRC"/}"
+  fi
+done < <(find "$SRC" \( -name '*.grd' -o -name '*.grdp' \) -print0 2>/dev/null)
+echo "Branding: shortcut-string sweep touched $swept files"
+
 # --- Launcher icons (Aegis mark over Chromium's) -------------------------
 # Overwrites Chromium's launcher assets with same-name files generated from
 # aegis/branding/logo/aegis-logo.png by scripts/branding/make_icons.py.

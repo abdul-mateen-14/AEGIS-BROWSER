@@ -1,0 +1,377 @@
+# 196 - aegis-surface-fixes (bottom-sheet rationale prompt, dino-free
+# error pages). Field reports from the r-num build:
+#   1. The notification-permission prompt floated mid-screen over the
+#      home page and the glass restyle made it unreadable. It is now a
+#      compact bottom sheet: small translucent card (window blur on
+        #      Android 12+), scrim, buttons inside the card.
+#   2. The dino appeared on plain error pages because patch 189's
+#      display:revert leaked #offline-resources (the sprite sheet) and
+#      the rollup can still create the game canvas. 189's line is
+#      corrected and a canvas sweep removes the game for good; the
+#      plain error pages get the offline hero's look (Aegis brand).
+
+--- a/chrome/browser/notifications/BUILD.gn
++++ b/chrome/browser/notifications/BUILD.gn
+@@ -652,6 +652,7 @@
+       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionChangeReceiver.java",
+       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionController.java",
+       "android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleDialogController.java",
++      "android/java/src/org/chromium/chrome/browser/notifications/permissions/AegisRationaleSheet.java",
+     ]
+ 
+     deps = [
+@@ -813,6 +814,8 @@
+       "android/java/res/drawable-ldrtl/notification_permission_rationale_dialog_header.xml",
+       "android/java/res/drawable/notification_permission_rationale_dialog_header.xml",
+       "android/java/res/layout/notification_permission_rationale_dialog.xml",
++      "android/java/res/drawable/aegis_rationale_card.xml",
++      "android/java/res/layout/aegis_notification_rationale_sheet.xml",
+       "android/java/res/layout/notification_trampoline.xml",
+       "android/java/res/values-night/colors.xml",
+       "android/java/res/values/colors.xml",
+
+--- a/chrome/browser/notifications/android/java/res/values/colors.xml
++++ b/chrome/browser/notifications/android/java/res/values/colors.xml
+@@ -7,4 +7,7 @@
+ <resources>
+   <color name="permission_rationale_illustration_outer_border_baseline">@color/default_bg_color_light_elev_4_baseline</color>
+   <color name="permission_rationale_illustration_inner_border_baseline">@color/default_bg_color_light_elev_2_baseline</color>
+-</resources>
+\ No newline at end of file
++  <color name="aegis_sheet_card">#F2FFFFFF</color>
++  <color name="aegis_sheet_secondary">#5E616B</color>
++  <color name="aegis_sheet_stroke">#1F888888</color>
++  </resources>
+\ No newline at end of file
+
+--- a/chrome/browser/notifications/android/java/res/values-night/colors.xml
++++ b/chrome/browser/notifications/android/java/res/values-night/colors.xml
+@@ -7,4 +7,7 @@
+ <resources>
+   <color name="permission_rationale_illustration_outer_border_baseline">@color/baseline_neutral_variant_60</color>
+   <color name="permission_rationale_illustration_inner_border_baseline">@color/baseline_neutral_variant_60</color>
+-</resources>
+\ No newline at end of file
++  <color name="aegis_sheet_card">#F2141416</color>
++  <color name="aegis_sheet_secondary">#9AA0AB</color>
++  <color name="aegis_sheet_stroke">#2FE8EAF2</color>
++  </resources>
+\ No newline at end of file
+
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleDialogController.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/permissions/NotificationPermissionRationaleDialogController.java
+@@ -4,8 +4,8 @@
+ 
+ package org.chromium.chrome.browser.notifications.permissions;
+ 
++import android.app.Dialog;
+ import android.content.Context;
+-import android.content.res.Resources;
+ import android.view.LayoutInflater;
+ import android.view.View;
+ 
+@@ -18,11 +18,6 @@
+ import org.chromium.chrome.browser.notifications.permissions.NotificationPermissionController.RationaleUiResult;
+ import org.chromium.ui.modaldialog.DialogDismissalCause;
+ import org.chromium.ui.modaldialog.ModalDialogManager;
+-import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
+-import org.chromium.ui.modaldialog.ModalDialogProperties;
+-import org.chromium.ui.modaldialog.ModalDialogProperties.ButtonStyles;
+-import org.chromium.ui.modaldialog.SimpleModalDialogController;
+-import org.chromium.ui.modelutil.PropertyModel;
+ 
+ /** Dialog to explain the advantages of Chrome notifications. */
+ @NullMarked
+@@ -50,37 +45,71 @@
+      */
+     @Override
+     public void showRationaleUi(Callback<Integer> rationaleCallback) {
+-        LayoutInflater inflater = LayoutInflater.from(mContext);
+-        Resources resources = mContext.getResources();
++        // AEGIS (wave 196): the centered modal floated over page content and
++        // the glass restyle made it unreadable. Show a compact, bottom-
++        // anchored sheet instead: small card, translucent glass (window
++        // blur on Android 12+), scrim to keep the page readable.
++        View sheet =
++                LayoutInflater.from(mContext).inflate(
++                        R.layout.aegis_notification_rationale_sheet, /* root= */ null);
+ 
+-        View dialogView =
+-                inflater.inflate(
+-                        R.layout.notification_permission_rationale_dialog, /* root= */ null);
++        final Dialog dialog = AegisRationaleSheet.build(mContext, sheet);
++        final boolean[] chosen = {false};
+ 
+-        PropertyModel.Builder dialogModelBuilder =
+-                new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
+-                        .with(
+-                                ModalDialogProperties.CONTROLLER,
+-                                new SimpleModalDialogController(
+-                                        mModalDialogManager,
+-                                        wrapDialogDismissalCallback(rationaleCallback)))
+-                        .with(ModalDialogProperties.CUSTOM_VIEW, dialogView)
+-                        .with(
+-                                ModalDialogProperties.BUTTON_STYLES,
+-                                ButtonStyles.PRIMARY_FILLED_NEGATIVE_OUTLINE)
+-                        .with(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE, true)
+-                        .with(
+-                                ModalDialogProperties.POSITIVE_BUTTON_TEXT,
+-                                resources,
+-                                R.string.notification_permission_rationale_accept_button_text)
+-                        .with(
+-                                ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
+-                                resources,
+-                                R.string.notification_permission_rationale_reject_button_text);
++        sheet.findViewById(R.id.aegis_rationale_accept)
++                .setOnClickListener(
++                        v -> {
++                            chosen[0] = true;
++                            dialog.dismiss();
++                            finish(rationaleCallback,
++                                    DialogDismissalCause.POSITIVE_BUTTON_CLICKED);
++                        });
++        sheet.findViewById(R.id.aegis_rationale_reject)
++                .setOnClickListener(
++                        v -> {
++                            chosen[0] = true;
++                            dialog.dismiss();
++                            finish(rationaleCallback,
++                                    DialogDismissalCause.NEGATIVE_BUTTON_CLICKED);
++                        });
++        dialog.setOnDismissListener(
++                d -> {
++                    if (!chosen[0]) {
++                        finish(rationaleCallback,
++                                DialogDismissalCause.NAVIGATE_BACK_OR_TOUCH_OUTSIDE);
++                    }
++                });
++        dialog.show();
++    }
+ 
+-        PropertyModel dialogModel = dialogModelBuilder.build();
++    /** Maps a dismissal cause to the UMA result and the delegate callback. */
++    private void finish(Callback<Integer> rationaleCallback, int dismissalCause) {
++        @NotificationRationaleResult int resultEnumValue;
+ 
+-        mModalDialogManager.showDialog(dialogModel, ModalDialogType.APP);
++        switch (dismissalCause) {
++            case DialogDismissalCause.POSITIVE_BUTTON_CLICKED:
++                resultEnumValue = NotificationRationaleResult.POSITIVE_BUTTON_CLICKED;
++                break;
++            case DialogDismissalCause.NEGATIVE_BUTTON_CLICKED:
++                resultEnumValue = NotificationRationaleResult.NEGATIVE_BUTTON_CLICKED;
++                break;
++            case DialogDismissalCause.ACTIVITY_DESTROYED:
++                resultEnumValue = NotificationRationaleResult.ACTIVITY_DESTROYED;
++                break;
++            case DialogDismissalCause.NOT_ATTACHED_TO_WINDOW:
++                resultEnumValue = NotificationRationaleResult.NOT_ATTACHED_TO_WINDOW;
++                break;
++            case DialogDismissalCause.NAVIGATE_BACK_OR_TOUCH_OUTSIDE:
++            default:
++                resultEnumValue = NotificationRationaleResult.NAVIGATE_BACK_OR_TOUCH_OUTSIDE;
++        }
++
++        NotificationUmaTracker.getInstance()
++                .onNotificationPermissionRationaleResult(resultEnumValue);
++        rationaleCallback.onResult(
++                dismissalCause == DialogDismissalCause.POSITIVE_BUTTON_CLICKED
++                        ? RationaleUiResult.ACCEPTED
++                        : RationaleUiResult.REJECTED);
+     }
+ 
+     private Callback<Integer> wrapDialogDismissalCallback(Callback<Integer> rationaleCallback) {
+
+--- a/components/neterror/resources/neterror.html
++++ b/components/neterror/resources/neterror.html
+@@ -97,9 +97,55 @@
+      page with the true reason. Later-in-document rules win the cascade. */
+   #aegis-offline { display: none; }
+   html.offline #aegis-offline { display: flex; }
+-  body.neterror > #content, body.neterror > #offline-resources { display: revert !important; }
+-  html.offline body.neterror > #content,
++  body.neterror > #content { display: revert !important; }
++  /* AEGIS (wave 196): the dino game is gone for good - the sprite
++     sheet stays hidden on every error page (189's display:revert
++     used to leak it), and the sweep below removes any canvas the
++     rollup still creates. */
++  body.neterror > #offline-resources,
+   html.offline body.neterror > #offline-resources { display: none !important; }
++  html.offline body.neterror > #content { display: none !important; }
+ </style>
++<style>
++  /* AEGIS (wave 196): brand the plain (non-offline) error pages
++     like the offline hero - quiet dark surfaces, light-scheme
++     variant below. */
++  body.neterror {
++    font-family: 'Segoe UI', Roboto, sans-serif;
++    background: linear-gradient(160deg, #131418 0%, #0B0B0D 70%);
++    color: #E8EAF2;
++  }
++  body.neterror h1 { font-size: clamp(1.4rem, 6vw, 2.1rem); font-weight: 600; letter-spacing: 0.2px; }
++  body.neterror p { color: #A9ADB8; }
++  body.neterror .error-code { color: #6B7080; }
++  body.neterror button {
++    background: rgba(232,234,242,0.08); color: #E8EAF2;
++    border: 1px solid rgba(232,234,242,0.35); border-radius: 24px;
++    padding: 10px 34px; font-size: 1rem; cursor: pointer;
++  }
++  @media (prefers-color-scheme: light) {
++    body.neterror { background: linear-gradient(160deg, #FFFFFF 0%, #EEF1F6 70%); color: #101114; }
++    body.neterror p { color: #5E616B; }
++    body.neterror .error-code { color: #9AA0AB; }
++    body.neterror button { background: rgba(16,17,20,0.06); color: #101114; border-color: rgba(16,17,20,0.35); }
++  }
++</style>
++<script>
++  // AEGIS (wave 196): sweep away any canvas the offline game tries
++  // to create - the dino is removed from Aegis entirely.
++  (function () {
++    var sweep = function (n) {
++      if (n && n.tagName === 'CANVAS' && n.parentNode) n.parentNode.removeChild(n);
++    };
++    var obs = new MutationObserver(function (muts) {
++      for (var i = 0; i < muts.length; i++) {
++        for (var j = 0; j < muts[i].addedNodes.length; j++) sweep(muts[i].addedNodes[j]);
++      }
++      var all = document.querySelectorAll('canvas');
++      for (var k = 0; k < all.length; k++) sweep(all[k]);
++    });
++    obs.observe(document.documentElement, {childList: true, subtree: true});
++  })();
++</script>
+ </body>
+ </html>
+
+--- /dev/null
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/permissions/AegisRationaleSheet.java
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Aegis Authors
++//
++// AEGIS (wave 196): the rationale dialog used to float as a centered modal
++// and the glass restyle left it unreadable over page content. This sheet
++// anchors the same prompt at the bottom of the screen: a compact card,
++// translucent glass background with a window blur on Android 12+, and a
++// scrim that keeps the page readable underneath.
++
++package org.chromium.chrome.browser.notifications.permissions;
++
++import android.app.Dialog;
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.drawable.ColorDrawable;
++import android.os.Build;
++import android.view.Gravity;
++import android.view.View;
++import android.view.Window;
++import android.view.WindowManager;
++
++/** Bottom-anchored compact sheet for the notification rationale prompt. */
++final class AegisRationaleSheet {
++
++    private AegisRationaleSheet() {}
++
++    /**
++     * Builds the sheet dialog around {@code content}; callers wire their own
++     * button handlers and dismissal listener before calling show().
++     */
++    static Dialog build(Context context, View content) {
++        Dialog dialog = new Dialog(context);
++        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
++        dialog.setContentView(content);
++        Window window = dialog.getWindow();
++        if (window == null) {
++            return dialog;
++        }
++        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
++        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
++        window.setLayout(
++                WindowManager.LayoutParams.MATCH_PARENT,
++                WindowManager.LayoutParams.WRAP_CONTENT);
++        window.setDimAmount(0.30f);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
++            window.getAttributes().setBlurBehindRadius(48);
++        }
++        return dialog;
++    }
++}
+
+--- /dev/null
++++ b/chrome/browser/notifications/android/java/res/layout/aegis_notification_rationale_sheet.xml
+@@ -0,0 +1,62 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (wave 196): compact bottom sheet for the notification rationale
++     prompt - small glass card, buttons inside, no full-screen takeover. -->
++<LinearLayout
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:background="@drawable/aegis_rationale_card"
++    android:orientation="vertical"
++    android:paddingStart="20dp"
++    android:paddingEnd="20dp"
++    android:paddingTop="18dp"
++    android:paddingBottom="10dp">
++
++  <TextView
++      android:layout_width="wrap_content"
++      android:layout_height="wrap_content"
++      android:text="@string/notification_permission_rationale_dialog_title"
++      android:textAppearance="@style/TextAppearance.Headline.Primary"
++      android:textSize="17sp"
++      android:accessibilityHeading="true" />
++
++  <TextView
++      android:layout_width="wrap_content"
++      android:layout_height="wrap_content"
++      android:layout_marginTop="6dp"
++      android:text="@string/notification_permission_rationale_dialog_message"
++      android:textAppearance="@style/TextAppearance.TextMedium.Primary"
++      android:textSize="13sp"
++      android:maxLines="3"
++      android:ellipsize="end" />
++
++  <LinearLayout
++      android:layout_width="match_parent"
++      android:layout_height="wrap_content"
++      android:layout_marginTop="10dp"
++      android:gravity="end"
++      android:orientation="horizontal">
++
++    <TextView
++        android:id="@+id/aegis_rationale_reject"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:paddingHorizontal="16dp"
++        android:paddingVertical="12dp"
++        android:text="@string/notification_permission_rationale_reject_button_text"
++        android:textColor="@color/aegis_sheet_secondary"
++        android:textSize="14sp"
++        android:textStyle="bold" />
++
++    <TextView
++        android:id="@+id/aegis_rationale_accept"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:paddingHorizontal="16dp"
++        android:paddingVertical="12dp"
++        android:text="@string/notification_permission_rationale_accept_button_text"
++        android:textColor="?android:attr/textColorPrimary"
++        android:textSize="14sp"
++        android:textStyle="bold" />
++  </LinearLayout>
++</LinearLayout>
+
+--- /dev/null
++++ b/chrome/browser/notifications/android/java/res/drawable/aegis_rationale_card.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (wave 196): liquid-glass card - translucent surface, rounded
++     24dp, hairline border. Colors follow day/night via aegis_sheet_card. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++       android:shape="rectangle">
++  <corners android:radius="24dp"/>
++  <solid android:color="@color/aegis_sheet_card"/>
++  <stroke android:width="1dp" android:color="@color/aegis_sheet_stroke"/>
++</shape>

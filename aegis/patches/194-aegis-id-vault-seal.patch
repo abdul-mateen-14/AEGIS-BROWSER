@@ -72,7 +72,7 @@
    "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
    "java/src/org/chromium/chrome/browser/aegis/home/AegisHomeView.java",
    "java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java",
-+  "chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisVaultSeal.java",
++  "java/src/org/chromium/chrome/browser/aegis/AegisVaultSeal.java",
    "java/src/org/chromium/chrome/browser/aegis/AegisLauncherIcon.java",
    "java/src/org/chromium/chrome/browser/aegis/AegisVerifiedSources.java",
    "java/src/org/chromium/chrome/browser/aegis/sync/AegisCrypto.java",
