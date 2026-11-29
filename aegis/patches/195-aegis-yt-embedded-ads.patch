@@ -1,0 +1,62 @@
+# 195 - aegis-yt-embedded-ads (Shield v3 follow-up: response-embedded ads)
+# The network shield cannot touch YouTube's masthead/feed ads and
+# player ad configuration: they arrive inside the page's own embedded
+# JSON (ytInitialData / ytInitialPlayerResponse) on the same request
+# as the content. This patch hooks main-world context creation in
+# the renderer and installs setter traps on the two globals BEFORE
+# the page's first script runs, stripping the ad payloads as they
+# are assigned; a CSS rule hides ad renderers that later fetches
+# build. YouTube hosts only; every other site is untouched.
+
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -4940,6 +4940,49 @@
+                                              int world_id) {
+   TRACE_EVENT("navigation", "RenderFrameImpl::DidCreateScriptContext",
+               perfetto::Flow::FromPointer(this));
++  // AEGIS (wave 195): YouTube serves its masthead/feed ads and the
++  // player's ad configuration inside the page's own embedded JSON
++  // (ytInitialData / ytInitialPlayerResponse) - there is no separate
++  // network request to block. Install setter traps on the two globals
++  // now, BEFORE the page's first script runs, and strip the ad payloads
++  // as they are assigned; a CSS rule hides ad renderers that later
++  // fetches build. Main world only, YouTube hosts only.
++  if (world_id == ISOLATED_WORLD_ID_GLOBAL) {
++    v8::Isolate* aegis_isolate = context->GetIsolate();
++    v8::HandleScope aegis_scope(aegis_isolate);
++    v8::Local<v8::Context> aegis_context =
++        v8::Local<v8::Context>::New(aegis_isolate, context);
++    v8::Context::Scope aegis_context_scope(aegis_context);
++    v8::Local<v8::String> aegis_source = v8::String::NewFromUtf8Literal(
++        aegis_isolate,
++        "(function(){try{var h=location.hostname;"
++        "if(h!=='www.youtube.com'&&h!=='m.youtube.com'&&h!=='music.youtube.com'&&h!=='youtube.com')return;"
++        "var KILLS=['adPlacements','adSlots','adBreaks','adFormats','playerAds',"
++        "'adPlacementRendererConfigs','adSlotRenderer','mastheadAdRenderer'];"
++        "var strip=function(root){var stack=[root],budget=20000;"
++        "while(stack.length&&budget>0){var x=stack.pop();budget--;"
++        "if(!x||typeof x!=='object')continue;"
++        "if(Array.isArray(x)){for(var i=0;i<x.length;i++)stack.push(x[i]);continue;}"
++        "for(var a=0;a<KILLS.length;a++){try{delete x[KILLS[a]];}catch(e){}}"
++        "for(var k in x){var v2;try{v2=x[k];}catch(e){continue;}"
++        "if(v2&&typeof v2==='object')stack.push(v2);}}"
++        "return root;};"
++        "['ytInitialPlayerResponse','ytInitialData'].forEach(function(k){"
++        "try{var v;Object.defineProperty(window,k,{configurable:true,"
++        "get:function(){return v;},set:function(n){v=strip(n);}});}catch(e){}});"
++        "var css='#masthead-ad,ytd-masthead-ad,ad-slot-renderer,ytd-ad-slot-renderer,"
++        "ytd-in-feed-ad-layout-renderer,ytd-player-ad-overlay-renderer,"
++        "ytd-banner-promo-renderer,ytd-brand-video-shelf-renderer"
++        "{display:none!important}';"
++        "var st=document.createElement('style');st.textContent=css;"
++        "(document.head||document.documentElement).appendChild(st);}catch(e){}})();",
++        v8::NewStringType::kNormal);
++    v8::Local<v8::Script> aegis_script;
++    if (v8::Script::Compile(aegis_context, aegis_source).ToLocal(&aegis_script)) {
++      v8::Local<v8::Value> aegis_result;
++      aegis_script->Run(aegis_context).ToLocal(&aegis_result);
++    }
++  }
+   v8::MicrotasksScope microtasks(GetAgentGroupScheduler().Isolate(),
+                                  context->GetMicrotaskQueue(),
+                                  v8::MicrotasksScope::kDoNotRunMicrotasks);

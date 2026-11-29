@@ -1,0 +1,162 @@
+# 194 - aegis-id-vault-seal (fix-forward: session restore was half-done)
+# Patch 179 persists the refresh token, but the vault key stayed
+# volatile: after a restart hasVaultKey() is false, so the passwords
+# manager reports the store unavailable and the UI demands a fresh
+# sign-in (user-visible as "Password store unavailable - restart to
+# finish sync" + "Sign in to Aegis ID (Aegis Ecosystem) to sync").
+# Wave 194 seals the vault key under an Android Keystore AES-256-GCM
+# key (hardware-backed, passphrase never stored) and restores it in
+# the constructor; the access token self-heals via the sync client's
+# existing 401-retry. Anchors are on the true banked manager (087 +
+# 179 + 183 hunks), not on the stale additions tree.
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java
+@@ -60,6 +60,10 @@
+     private static final String KEY_DEVICE_UUID = "aegis_id_device_uuid";
+     private static final String KEY_SIGNED_IN = "aegis_id_signed_in";
+     private static final String KEY_REFRESH = "aegis_id_refresh";
++    // AEGIS (wave 194): the vault key, sealed with an Android
++    // Keystore AES key. The passphrase is never stored; unwrapping
++    // goes through the hardware keystore only, on this device.
++    private static final String KEY_VAULT_BLOB = "aegis_id_vault_blob";
+     private static final int DEVICE_NAME_MAX = 64;
+ 
+     private static AegisIdManager sInstance;
+@@ -97,6 +101,21 @@
+         // because tokens are no longer null after restart.
+         if (isSignedIn()) {
+             mRefreshToken = mPrefs.getString(KEY_REFRESH, null);
++        }
++        // AEGIS (wave 194): restore the vault key as well. Without
++        // this the post-restart session has tokens but no vault
++        // key, hasVaultKey() is false, and the passwords manager
++        // reports the store unavailable and demands a fresh
++        // sign-in - the exact "sign in on every launch" report.
++        String vaultBlob = mPrefs.getString(KEY_VAULT_BLOB, null);
++        if (vaultBlob != null) {
++            mVaultKey = AegisVaultSeal.unseal(vaultBlob);
++            if (mVaultKey == null) {
++                // The keystore key was invalidated (device reset,
++                // lockscreen change): a vault-less session cannot
++                // sync, so reset cleanly to the sign-in state.
++                clearSession();
++            }
+         }
+     }
+ 
+@@ -226,7 +245,9 @@
+         // rebuild the session - "manage device" used to demand re-login
+         // after every app reopen because only the flag survived.
+         mPrefs.edit().putString(KEY_EMAIL, email).putBoolean(KEY_SIGNED_IN, true)
+-                .putString(KEY_REFRESH, mRefreshToken).apply();
++                .putString(KEY_REFRESH, mRefreshToken)
++                .putString(KEY_VAULT_BLOB, AegisVaultSeal.seal(mVaultKey))
++                .apply();
+         return email;
+     }
+ 
+@@ -295,7 +316,7 @@
+         mRefreshToken = null;
+         mVaultKey = null;
+         mPrefs.edit().putBoolean(KEY_SIGNED_IN, false).remove(KEY_EMAIL)
+-                .remove(KEY_REFRESH).apply();
++                .remove(KEY_REFRESH).remove(KEY_VAULT_BLOB).apply();
+     }
+ 
+     private String getOrCreateDeviceUuid() {
+
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -72,6 +72,7 @@
+   "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
+   "java/src/org/chromium/chrome/browser/aegis/home/AegisHomeView.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java",
++  "chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisVaultSeal.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisLauncherIcon.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisVerifiedSources.java",
+   "java/src/org/chromium/chrome/browser/aegis/sync/AegisCrypto.java",
+
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisVaultSeal.java
+@@ -0,0 +1,80 @@
++/*
++ * AEGIS (wave 194): seal small secrets under an Android Keystore AES-256-GCM
++ * key. The wrapping key lives in the device keystore (TEE/StrongBox) and
++ * never leaves it; the sealed blob is plain SharedPreferences material.
++ * A device reset or a lockscreen change invalidates the keystore key, in
++ * which case unseal() returns null and the caller resets to sign-in.
++ */
++package org.chromium.chrome.browser.aegis;
++
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import java.security.KeyStore;
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++
++public final class AegisVaultSeal {
++
++    private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
++    private static final String ALIAS = "aegis_vault_seal";
++    private static final int IV_BYTES = 12;
++    private static final int GCM_TAG_BITS = 128;
++
++    private AegisVaultSeal() {}
++
++    /** Seals {@code plain}; null on any failure - sealing never breaks sign-in. */
++    public static String seal(byte[] plain) {
++        try {
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.ENCRYPT_MODE, key());
++            byte[] iv = cipher.getIV();
++            byte[] ct = cipher.doFinal(plain);
++            byte[] out = new byte[iv.length + ct.length];
++            System.arraycopy(iv, 0, out, 0, iv.length);
++            System.arraycopy(ct, 0, out, iv.length, ct.length);
++            return AegisCrypto.b64(out);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    /** Opens a blob produced by {@link #seal}; null when it cannot be opened. */
++    public static byte[] unseal(String sealed) {
++        try {
++            byte[] in = AegisCrypto.unb64(sealed);
++            if (in == null || in.length <= IV_BYTES) {
++                return null;
++            }
++            byte[] iv = new byte[IV_BYTES];
++            byte[] ct = new byte[in.length - IV_BYTES];
++            System.arraycopy(in, 0, iv, 0, IV_BYTES);
++            System.arraycopy(in, IV_BYTES, ct, 0, ct.length);
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(Cipher.DECRYPT_MODE, key(),
++                    new GCMParameterSpec(GCM_TAG_BITS, iv));
++            return cipher.doFinal(ct);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static SecretKey key() throws Exception {
++        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
++        ks.load(null);
++        SecretKey existing = (SecretKey) ks.getKey(ALIAS, null);
++        if (existing != null) {
++            return existing;
++        }
++        KeyGenerator generator =
++                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
++        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
++                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                               .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                               .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                               .setKeySize(256)
++                               .build());
++        return generator.generateKey();
++    }
++}
