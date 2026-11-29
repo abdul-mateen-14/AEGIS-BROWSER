@@ -240,6 +240,11 @@ jobs:
                   M="$WORK/src/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java"
                   echo "=== POST-087 manager: $(wc -l < "$M" 2>/dev/null || echo ABSENT) lines ==="
                   sed -n '55,66p' "$M" 2>/dev/null || true
+                  # wave 191 session persistence: string-anchor applier - the
+                  # git/patch hunk forms of these edits failed on CI twice
+                  # with byte-matching anchors (see SESSION-STATUS.md); the
+                  # applier is idempotent and fails loudly on a missing anchor
+                  python3 "$GITHUB_WORKSPACE/aegis/ci/apply_191_manager.py" "$WORK/src"
                   continue ;;
                 191-*)
                   (cd "$WORK/src" && git apply --3way "$p" 2>/dev/null) \
