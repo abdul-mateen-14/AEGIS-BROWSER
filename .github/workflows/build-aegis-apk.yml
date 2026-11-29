@@ -216,6 +216,19 @@ jobs:
           set -e
           shopt -s nullglob
           patches=( "$GITHUB_WORKSPACE"/aegis/patches/*.patch )
+          # r151 diagnostic: dump the banked AegisIdManager head so a drifted
+          # banked file is visible before the apply fails on it
+          M="$WORK/src/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java"
+          if [ -f "$M" ]; then
+            echo "=== banked AegisIdManager.java: $(wc -l < "$M") lines ==="
+            sed -n '10,20p' "$M"
+            echo "=== lines 55-66 ==="
+            sed -n '55,66p' "$M"
+            echo "=== markers ==="
+            grep -n 'KEY_SIGNED_IN\|ContextUtils\|KEY_SESSION_BLOB\|restoreSession' "$M" | head -8 || true
+          else
+            echo "=== banked AegisIdManager.java ABSENT ==="
+          fi
           if [ ${#patches[@]} -gt 0 ]; then
             for p in $(printf '%s\n' "${patches[@]}" | sort); do
               echo "Applying $(basename "$p")"
