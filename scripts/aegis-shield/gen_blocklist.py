@@ -53,6 +53,21 @@ STATIC_ALLOW = [
 
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
+# Wave 193 (Shield v3): platform ad endpoints. The engine passes same-party
+# requests so first-party browsing cannot break - which is exactly why
+# YouTube/YT Music ads (served by youtube.com itself and streamed from
+# googlevideo.com) slipped through every wave. These hosts are the rare
+# case where blocking a specific first-party PATH is unambiguous ad
+# infrastructure; the pairs below are EasyList's OWN rules for these
+# hosts (no invented endpoints), and only path-anchored rules are taken -
+# never a bare domain rule, which would block the whole platform.
+FIRST_PARTY_HOSTS = [
+    "youtube.com",       # also covers music.youtube.com, m.youtube.com
+    "googlevideo.com",   # ad video streams
+    "ytimg.com",
+    "youtube-nocookie.com",
+]
+
 # Rule options that keep their semantics when widened to "block this host
 # for ALL request types": request-type tokens, plus modifiers that agree
 # with the engine's third-party-only policy. Everything else ($document,
@@ -308,6 +323,17 @@ def main() -> None:
     generic_paths = {p for p in generic_paths
                      if not any(p.startswith(a) for a in allow_paths.get("", ()))}
 
+    # Wave 193: the first-party platform module. Same hosts, same pairs,
+    # but the engine checks these BEFORE the same-party pass - the only
+    # place where blocking youtube.com itself is correct.
+    def is_first_party(host: str) -> bool:
+        return any(host == h or host.endswith("." + h)
+                   for h in FIRST_PARTY_HOSTS)
+
+    first_party = {h: p for h, p in host_paths.items() if is_first_party(h)}
+    first_party_pairs = sorted((h, p) for h, paths in first_party.items()
+                               for p in paths)
+
     block_sorted = sorted(block)
     allow_sorted = sorted(allow)
     pairs_sorted = sorted((h, p) for h, paths in host_paths.items() for p in paths)
@@ -354,6 +380,16 @@ def main() -> None:
         f.write("};\n\n")
         f.write("const size_t kAegisBlockGenericPathsCount =\n")
         f.write("    sizeof(kAegisBlockGenericPaths) / sizeof(kAegisBlockGenericPaths[0]);\n\n")
+        f.write("// First-party platform ad endpoints (wave 193): EasyList's own\n")
+        f.write("// path rules for youtube.com / googlevideo.com / ytimg.com /\n")
+        f.write("// youtube-nocookie.com. Checked BEFORE the same-party pass - the\n")
+        f.write("// only table where blocking the platform's own host is correct.\n")
+        f.write("const AegisHostPath kAegisFirstPartyAdPaths[] = {\n")
+        for h, p in first_party_pairs:
+            f.write(f'    {{"{h}", "{p}"}},\n')
+        f.write("};\n\n")
+        f.write("const size_t kAegisFirstPartyAdPathsCount =\n")
+        f.write("    sizeof(kAegisFirstPartyAdPaths) / sizeof(kAegisFirstPartyAdPaths[0]);\n\n")
         f.write("const char* const kAegisAllowDomains[] = {\n")
         for d in allow_sorted:
             f.write(f'    "{d}",\n')
@@ -395,6 +431,14 @@ def main() -> None:
         f.write("extern const char* const kAegisBlockGenericPaths[];\n")
         f.write("extern const size_t kAegisBlockGenericPathsCount;\n")
         f.write("\n")
+        f.write("// First-party platform ad endpoints (wave 193): path rules for\n")
+        f.write("// youtube.com / googlevideo.com / ytimg.com / youtube-nocookie.com\n")
+        f.write("// checked before the same-party pass, so YouTube's own ad\n")
+        f.write("// endpoints (stats/ads, pagead, midroll info) are blocked even\n")
+        f.write("// though they are same-party requests.\n")
+        f.write("extern const AegisHostPath kAegisFirstPartyAdPaths[];\n")
+        f.write("extern const size_t kAegisFirstPartyAdPathsCount;\n")
+        f.write("\n")
         f.write("// Exceptions (EasyList/EasyPrivacy @@ whitelist rules) plus the Aegis\n")
         f.write("// ecosystem and sync domains. Always checked before the blocklist.\n")
         f.write("extern const char* const kAegisAllowDomains[];\n")
@@ -413,6 +457,7 @@ def main() -> None:
     print(f"final block domains     : {len(block_sorted)}")
     print(f"final host+path pairs   : {len(pairs_sorted)} over {len(host_paths)} hosts")
     print(f"final generic prefixes  : {len(generic_sorted)}")
+    print(f"first-party ad paths    : {len(first_party_pairs)} over {len(first_party)} hosts")
     print(f"final allow domains     : {len(allow_sorted)}")
     print(f"skipped: other={stats['skipped_other']} complex={stats['skipped_complex']} "
           f"invalid={stats['skipped_invalid']} options={stats['skipped_options']}")

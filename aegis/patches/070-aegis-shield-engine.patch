@@ -14,6 +14,7 @@ index 3603695..3ce3e63 100644
      "network_context.cc",
      "network_context.h",
 
+
 diff --git a/services/network/network_service_network_delegate.cc b/services/network/network_service_network_delegate.cc
 index 7420f19..49547cc 100644
 --- a/services/network/network_service_network_delegate.cc
@@ -40,12 +41,13 @@ index 7420f19..49547cc 100644
    const GURL* effective_url = nullptr;
    if (loader && loader->new_redirect_url()) {
 
+
 diff --git a/services/network/aegis_shield.cc b/services/network/aegis_shield.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..037fd4c83cd1aae9c6ab030e91a90c455a8d4174 100644
+index 0000000000000000000000000000000000000000..7bbf5bfaedfe9fdadb30360978aff42f91f7f5ee 100644
 --- /dev/null
 +++ b/services/network/aegis_shield.cc
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,188 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -151,6 +153,12 @@ index 0000000000000000000000000000000000000000..037fd4c83cd1aae9c6ab030e91a90c45
 +  return false;
 +}
 +
++
++// Video stream host: ad playback URLs are marked in the query
++// string (adformat / ad_type); content streams never carry them.
++const char* const kGoogleVideoHosts[] = {"googlevideo.com"};
++const size_t kGoogleVideoHostsCount = 1;
++
 +}  // namespace
 +
 +bool AegisShield::ShouldBlock(const GURL& url,
@@ -174,6 +182,28 @@ index 0000000000000000000000000000000000000000..037fd4c83cd1aae9c6ab030e91a90c45
 +  // 2) Browser-initiated requests (omnibox, sync, component updates) pass.
 +  if (!initiator.has_value()) {
 +    return false;
++  }
++  // 2') Platform ad endpoints (wave 193): EasyList's own first-party
++  //     path rules for youtube.com / googlevideo.com / ytimg.com /
++  //     youtube-nocookie.com. These platforms serve their ad
++  //     infrastructure (stats/ads, pagead, innertube ad_break) from
++  //     their own hosts, so the third-party-only checks never saw
++  //     them. Checked before the same-party pass; the allowlist
++  //     above already had its say.
++  if (HostPathBlocked(
++          UNSAFE_BUFFERS(base::span(kAegisFirstPartyAdPaths,
++                                    kAegisFirstPartyAdPathsCount)),
++          host, url.path())) {
++    return true;
++  }
++  // 2'') Video-ad streams: googlevideo.com videoplayback URLs
++  //      carrying an ad marker (adformat / ad_type) in the URL.
++  //      Content streams never carry these parameters.
++  if (HostInList(host, UNSAFE_BUFFERS(base::span(
++                        kGoogleVideoHosts, kGoogleVideoHostsCount))) &&
++      (url.spec().find("adformat=") != std::string::npos ||
++       url.spec().find("ad_type=") != std::string::npos)) {
++    return true;
 +  }
 +  const std::string initiator_host(initiator->GetURL().host());
 +  // 3) Same-party requests pass: first-party browsing cannot break.
@@ -209,10 +239,10 @@ index 0000000000000000000000000000000000000000..037fd4c83cd1aae9c6ab030e91a90c45
 
 diff --git a/services/network/aegis_shield.h b/services/network/aegis_shield.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d1b6c200bb1bd108da17a86ed8c8777a8d6ba5e 100644
+index 0000000000000000000000000000000000000000..acbc9194d5d5a221ce596d4fda487ccfecb26d43 100644
 --- /dev/null
 +++ b/services/network/aegis_shield.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,55 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -246,9 +276,15 @@ index 0000000000000000000000000000000000000000..4d1b6c200bb1bd108da17a86ed8c8777
 +// subdomain ("doubleclick.net" blocks "ads.doubleclick.net").
 +//
 +// Wave 192: path-anchored list rules and generic ad-path prefixes
-+// joined the host rules; the interface is unchanged. Deliberately out
-+// of scope: cosmetic/element filtering, per-site shield toggles,
-+// custom user lists, and non-HTTP(S) schemes.
++// joined the host rules. Wave 193: the platform module - EasyList's
++// first-party path rules for youtube.com / googlevideo.com / ytimg.com
++// / youtube-nocookie.com are checked before the same-party pass, and
++// googlevideo videoplayback URLs carrying adformat / ad_type are
++// blocked, so YouTube and YT Music stop serving their own ads. The
++// interface is unchanged. Deliberately out of scope: cosmetic/element
++// filtering, per-site shield toggles, custom user lists, and
++// non-HTTP(S) schemes; server-side stitched ad streams remain out of
++// network reach by design.
 +class AegisShield {
 + public:
 +  AegisShield() = delete;
@@ -265,10 +301,10 @@ index 0000000000000000000000000000000000000000..4d1b6c200bb1bd108da17a86ed8c8777
 
 diff --git a/services/network/aegis_shield_blocklist.cc b/services/network/aegis_shield_blocklist.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd24009839c13 100644
+index 0000000000000000000000000000000000000000..9108fa0b5b8669f14e160aa56d57477d1d4a1686 100644
 --- /dev/null
 +++ b/services/network/aegis_shield_blocklist.cc
-@@ -0,0 +1,101741 @@
+@@ -0,0 +1,101824 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -276,7 +312,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +// GENERATED FILE - do not edit by hand.
 +// Generated on 2026-11-29 by scripts/aegis-shield/gen_blocklist.py from:
 +//   EasyList + EasyPrivacy (network rules: `||domain^` hosts, `||domain^/path` pairs, bare `/dir/` generic prefixes)
-+// Blocklist: 95780 domains
++// Blocklist: 95843 domains
 +// Host+path rules: 5904 pairs over 4684 hosts
 +// Generic path prefixes: 6
 +// Allowlist: 10 domains (EasyList/EasyPrivacy @@ exceptions + Aegis ecosystem)
@@ -967,6 +1003,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "2mg2ibr6b.de",
 +    "2mke5l187.de",
 +    "2mo3neop.de",
++    "2mrqxlmwobx1et2nln3xig5.cfd",
 +    "2nn7r6bh1.de",
 +    "2o7.net",
 +    "2om93s33n.de",
@@ -8253,6 +8290,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "aftyhytidvhkw.website",
 +    "afubffmmbpepd.space",
 +    "afutfjyhihsdy.space",
++    "afvcmanmewu.in",
 +    "afvcrykaqo.in",
 +    "afvnzlgxo.com",
 +    "afwfwhqmvjgmo.online",
@@ -8950,6 +8988,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "almstda.tv",
 +    "alngdwetstglj.site",
 +    "alnkhrhndzofe.online",
++    "alnuingarret.cyou",
 +    "alocdn.com",
 +    "aloftriottomato.com",
 +    "alogiansear.com",
@@ -9172,6 +9211,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "amongstmask.com",
 +    "amoralstern.com",
 +    "amoretvisor.com",
++    "amorinienos.com",
 +    "amorphouscomprise.com",
 +    "amovedleese.cfd",
 +    "amovsodwrogxp.online",
@@ -11854,6 +11894,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "asoptheseum.click",
 +    "asp.sexmy.site",
 +    "aspa8.ozmall.co.jp",
++    "aspenzenith.com",
 +    "asperencium.com",
 +    "aspersespoach.qpon",
 +    "asphaltlub.com",
@@ -12464,6 +12505,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "awarealley.com",
 +    "awareaphony.qpon",
 +    "awarecatching.com",
++    "awareroad.info",
 +    "awasete.com",
 +    "awaybound.com",
 +    "awbbcre.com",
@@ -14282,6 +14324,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "bionomysolera.com",
 +    "biophysicsgroup.actonservice.com",
 +    "biopsypainless.com",
++    "bioqzwkxkwneq.site",
 +    "bioswaypost.cyou",
 +    "biotechnologysciences.com",
 +    "biotechsecurer.cyou",
@@ -14304,6 +14347,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "bisagrewiverns.cyou",
 +    "bisbndqemwyll.online",
 +    "biscuitbox.net",
++    "biserezoned.click",
 +    "bisetsoliped.com",
 +    "bisko.mall.tv",
 +    "bisleytaxine.cyou",
@@ -15489,6 +15533,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "breezybamboo.com",
 +    "breezybright.com",
 +    "breezygrove.com",
++    "breezyrabbit.com",
 +    "bregmaconablebinny.cyou",
 +    "breirdunclimb.cyou",
 +    "breixmdldvvfa.website",
@@ -16153,6 +16198,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "bveaafwiwktxb.space",
 +    "bvewsgtwrbnaw.space",
 +    "bvexmf.bigtv.ru",
++    "bvfsnsergosec.space",
 +    "bvhaxafqzblht.site",
 +    "bvinzvoxggjpn.online",
 +    "bvkuwv.muumuu-domain.com",
@@ -17028,6 +17074,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "cattieravocate.cyou",
 +    "cattlecommittee.com",
 +    "caublarlpwmsn.site",
++    "caubogeazumbreyakman.cfd",
 +    "caudexintrine.com",
 +    "cauldronfest.com",
 +    "causecherry.com",
@@ -17698,6 +17745,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "chef.getmenoo.com",
 +    "chef.newtrina.com",
 +    "cheftoondiligord.site",
++    "chegopape.rest",
 +    "chekistirredcotman.cfd",
 +    "chelsea.clicks.hqo.co",
 +    "chemicalssmuglyuntying.com",
@@ -18063,6 +18111,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "ckrosvsppslck.site",
 +    "cksfgh.jaycar.com.au",
 +    "cksslmqxgddtw.space",
++    "cktgefvxmimxj.website",
 +    "ckubjahpwqzsc.online",
 +    "ckumasvcknkzk.online",
 +    "ckutiihmwx3qvk.cfd",
@@ -18601,6 +18650,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "clutchlilts.com",
 +    "cluttercallousstopped.com",
 +    "clutteredclaim.com",
++    "clwxvbwqpflqg.website",
 +    "clyblajtkoopx.site",
 +    "clyemkrdwnuuk.online",
 +    "clyerseulytin.com",
@@ -18895,6 +18945,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "cogocs.com",
 +    "cogstate.actonservice.com",
 +    "coguan.com",
++    "cogwayskerb.com",
 +    "cogxmr.travelplanet.pl",
 +    "cogxnkfudgi.com",
 +    "coherentchuckled.com",
@@ -20566,6 +20617,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "crta.metro.co.uk",
 +    "crtracklink.com",
 +    "crtsjbsjgvtrl.space",
++    "crtsovicyst.com",
 +    "crttjyruaggmx.online",
 +    "crtx.info",
 +    "crtxikhiyhluu.site",
@@ -24146,6 +24198,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "dew9ckzjyt2gn.cloudfront.net",
 +    "dewdroplagoon.com",
 +    "dewermedidii.qpon",
++    "dewierwurley.cyou",
 +    "dewtrymayhems.qpon",
 +    "dewwormna.cyou",
 +    "dexchangegenius.com",
@@ -27457,6 +27510,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "eeqkygeabndmo.online",
 +    "eeqzqfexskuzh.site",
 +    "eergortu.net",
++    "eeritqaihovhd.space",
 +    "eesexz.butyraj.pl",
 +    "eetspaae.net",
 +    "eetzod.bemol.com.br",
@@ -27795,6 +27849,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "eland-tech.com",
 +    "elanscopsing.cyou",
 +    "elarekcrmtoed.online",
++    "elastic-campaign.pro",
 +    "elastic-sync.xyz",
 +    "elasticad.net",
 +    "elasticchange.com",
@@ -29950,6 +30005,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "expandsbathingyork.cyou",
 +    "expansioneggnog.com",
 +    "expdirclk.com",
++    "expedererootbaalim.cyou",
 +    "expeditionbudgetlikely.com",
 +    "expelsgenoise.cyou",
 +    "expenddelusiondebris.com",
@@ -30714,6 +30770,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "feedyourheadmag.com",
 +    "feedytoyerbks.cyou",
 +    "feelwarmth.com",
++    "feevcurpsryrh.site",
 +    "feezedmundalalces.cfd",
 +    "fefinegoldforeyes.com",
 +    "fefupklsamwme.online",
@@ -31251,6 +31308,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "fkbwtoopwg.com",
 +    "fkdaik.lightinthebox.com",
 +    "fkdeavpxkjuoa.space",
++    "fkdovjagjrvhp.space",
 +    "fkdwmpbpsggha.online",
 +    "fketrypw.in",
 +    "fkeupa.bett1.de",
@@ -33957,6 +34015,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "gkfdkf.jdsports.co.uk",
 +    "gkgrvoqpciyvj.online",
 +    "gkgygj.verivox.de",
++    "gkhowdigwwclj.site",
 +    "gkhrjlvjscfqi.online",
 +    "gkikhldehxcuh.space",
 +    "gkiymzihcndek.website",
@@ -36128,6 +36187,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "hasardpirana.cyou",
 +    "hashabvervel.rest",
 +    "hashcoin.co",
++    "hashcounts.com",
 +    "hashing.win",
 +    "hashnest.com",
 +    "hashtloftman.com",
@@ -40526,6 +40586,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "inklaotqejnmh.online",
 +    "inklinkor.com",
 +    "inkont.xyz",
++    "inkrootcurring.click",
 +    "inktad.com",
 +    "inkubate.actonservice.com",
 +    "inkvm.com",
@@ -42212,6 +42273,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "jiixihyctjsni.site",
 +    "jijrafocr.com",
 +    "jijtajwhek.in",
++    "jikpjpsrtlekt.site",
 +    "jiktq0fr9hv6.meleton.ru",
 +    "jilar.xyz",
 +    "jiletin.xyz",
@@ -43133,6 +43195,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "jxyseijobkzzn.space",
 +    "jxyygqaqqkjqiu.com",
 +    "jyapmffzkbkbp.site",
++    "jyavhwyolfwon.website",
 +    "jybnuw.mudah.my",
 +    "jyekwgudnajsai.com",
 +    "jyfyrcnskjjhy.space",
@@ -43496,6 +43559,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "kdtbpt.brogsitter.de",
 +    "kdtphnanqpvso.space",
 +    "kduyukupdnikp.website",
++    "kdwkvehofsbjo.site",
 +    "kdwtwlinnb.com",
 +    "kdytfirkumelw.space",
 +    "kdzbtghmlyuoa.online",
@@ -44836,6 +44900,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "lacinfo.motorolasolutions.com",
 +    "lacisaboma.com",
 +    "lacnelmsvgghz.space",
++    "laconictuth.cfd",
 +    "lacqswjjbkljb.site",
 +    "lacquercheeky.com",
 +    "lacsguilds.com",
@@ -48550,6 +48615,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "majorcharacter.com",
 +    "majorcleanup.net",
 +    "majormakeupsuffer.com",
++    "makahsutten.rest",
 +    "makbti.bandofboats.com",
 +    "makciwhfyq.in",
 +    "makdcdetqjvpl.online",
@@ -50702,6 +50768,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "meadow-static.xyz",
 +    "meadowlullaby.com",
 +    "mealdisparitydrip.com",
++    "mealilykammeunewing.cfd",
 +    "meaninglessaptly.com",
 +    "meantimenourishclothes.com",
 +    "meantimesubside.com",
@@ -54379,6 +54446,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "myaffiliates.com",
 +    "myaffpartners.com",
 +    "myafriend.com",
++    "myahwkxgcyhbi.website",
 +    "myakiu.trendhim.ch",
 +    "myalgicknelt.com",
 +    "myangular.life",
@@ -54643,6 +54711,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "najxkrdrh.com",
 +    "nakdboeukjriq.space",
 +    "nakdtuqfqomgj.website",
++    "nakdwqlitwutc.website",
 +    "nakedaccused.com",
 +    "nakedanalytics.net",
 +    "nakedly.ai",
@@ -55922,6 +55991,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "nostrilswallpaper.com",
 +    "noswgsfpprsyh.online",
 +    "notableapple.com",
++    "notateslinsang.com",
 +    "notcardboard.com",
 +    "notebookballet.com",
 +    "notebookdryersolution.com",
@@ -56954,6 +57024,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "odmhljecbnazq.site",
 +    "odnaknopka.ru",
 +    "odndagqudqzkm.com",
++    "odnocdhhyt.in",
 +    "odnwadzre.in",
 +    "odologyelicit.com",
 +    "odoscope.cloud",
@@ -57356,6 +57427,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "okdcrqtemifgo.online",
 +    "okdigital.me",
 +    "okepontiac.com",
++    "okgwvamwlosem.site",
 +    "okhwpomwoo.in",
 +    "okhwxl.rnainc.jp",
 +    "okhzwjshcpqjz.site",
@@ -58084,6 +58156,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "ophitesarician.qpon",
 +    "ophoacit.com",
 +    "opi-nion.com",
++    "opiarxlezipul.space",
 +    "opiateoffendnasard.cyou",
 +    "opifexlooks.cyou",
 +    "opiismcattannounal.cfd",
@@ -58489,6 +58562,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "otherwisepassageinsulting.com",
 +    "otherwiserustyvenomous.com",
 +    "othhxcgwdtpl.com",
++    "othinensile.cfd",
 +    "othisf.tagomago.pl",
 +    "othoxnahsrf.in",
 +    "othqkyclkuxrr.space",
@@ -60253,6 +60327,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "phonyhardware.com",
 +    "phoognol.com",
 +    "phosphatevotinglydia.com",
++    "phosphocambogecroze.cfd",
 +    "photicssuttees.cfd",
 +    "photismdotherbiggah.cfd",
 +    "photocopypredatorbears.com",
@@ -63052,6 +63127,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "pzjoonojxxtuf.online",
 +    "pzjzhawiuvkzuj.com",
 +    "pzkaqvyqypgyd.site",
++    "pzklpvmtqgraw.space",
 +    "pzlsmpdqmlowi.site",
 +    "pzmbetafgealw.online",
 +    "pzoapdfmzfrqz.website",
@@ -63349,6 +63425,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "qgkwnmyiwalgh.site",
 +    "qgmikp.fleurdumal.com",
 +    "qgnjagnvbajux.online",
++    "qgnwclxhvvzaz.space",
 +    "qgooqrubsgwgk.online",
 +    "qgpsrnpchevrc.site",
 +    "qgpyyoipci.com",
@@ -64164,6 +64241,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "qyn6.ofertastelecable.es",
 +    "qynyxhaopesox.site",
 +    "qyogcr.amscope.com",
++    "qyogfjwclykqm.online",
 +    "qypgnzjkoawpe.online",
 +    "qypqafuymygkj.online",
 +    "qypuezrjzraew.site",
@@ -64628,6 +64706,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "rcjqzugspmife.online",
 +    "rcjrvsxcsgdpx.site",
 +    "rcjzipeazsuly.website",
++    "rclkddreghqqh.online",
 +    "rcm.shinobi.jp",
 +    "rcmnqgwsbdwzj.space",
 +    "rcnhgfebinhck.space",
@@ -64955,6 +65034,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "redbricksoap.com",
 +    "redcapsfillip.com",
 +    "redclassic.actonservice.com",
++    "redcnzgpoyvlm.online",
 +    "redcounter.net",
 +    "redditstream.arborapps.io",
 +    "reddwarf.till-sanders.de",
@@ -65852,6 +65932,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "rgmseo.thejewellershop.com",
 +    "rgmvmefmboorn.site",
 +    "rgoydbrjeairi.site",
++    "rgpztknkpssmp.space",
 +    "rgqneyzmihvdg.space",
 +    "rgsampwohebpr.space",
 +    "rgsoxfrxdalom.website",
@@ -66047,6 +66128,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "riqcmkwunofjl.site",
 +    "riqunamcnaqaz.online",
 +    "rirki.com",
++    "rirrvdesdjafh.online",
 +    "rirrydpcnfxvj.website",
 +    "riscitsolutions.actonservice.com",
 +    "risemiddleagedmart.com",
@@ -67495,6 +67577,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "sacchawaxbird.cyou",
 +    "sace.aaa.com",
 +    "sacelasartors.cfd",
++    "sacfzbeepndsj.space",
 +    "sachetfolkseydivort.cfd",
 +    "sachetscrane.qpon",
 +    "sackedphil.com",
@@ -68022,6 +68105,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "sanokpfwhwgpd.online",
 +    "sanpoiljejuna.cfd",
 +    "sansyettusk.com",
++    "sanyasisidle.com",
 +    "sanynouncem.org",
 +    "sanywnnlhmual.space",
 +    "saoazftijjigm.online",
@@ -74421,6 +74505,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "solaranalytics.org",
 +    "solarcdn.me",
 +    "solarcyclonesky.com",
++    "solariaselves.cyou",
 +    "solarislabyrinth.com",
 +    "solarrecharge.net",
 +    "solarscolder.cfd",
@@ -78015,6 +78100,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "suffariethenic.com",
 +    "suffectbanjos.com",
 +    "sufferwalkersilliness.com",
++    "suffetestoursmirled.cyou",
 +    "suffocatedeliberatelyslid.com",
 +    "suffolkleifite.com",
 +    "sufjiswidpcpa.site",
@@ -79427,6 +79513,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "tailleslorum.com",
 +    "tailoredcopy.com",
 +    "tailorydemele.com",
++    "tailpuya.com",
 +    "tailsweep.com",
 +    "tailtarget.com",
 +    "tainooffside.qpon",
@@ -79953,6 +80040,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "tcpcharms.com",
 +    "tcpglvrgiaezc.website",
 +    "tcpqpwuedappll.com",
++    "tcsoxnjvhrizn.website",
 +    "tcsqcikxilqfq.site",
 +    "tcsqvqblsbsbl.online",
 +    "tctepwisejwvc.site",
@@ -80259,6 +80347,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "tendrongiantry.com",
 +    "teneralavarice.cfd",
 +    "tenetyeggman.com",
++    "tenfashions.com",
 +    "tengointernet.actonservice.com",
 +    "tenhourweek.com",
 +    "teniacites.com",
@@ -85161,6 +85250,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "ttwxygpmhutqp.site",
 +    "ttxkxmieazqwq.site",
 +    "ttzmedia.com",
++    "tu6votbto55w4z59m.rest",
 +    "tuagol.gartenmoebel.de",
 +    "tuagvwgkmg.com",
 +    "tuaregalytes.cyou",
@@ -85850,6 +85940,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "uerbcssuraiyf.space",
 +    "ues.kicker.de",
 +    "uestat.video.qiyi.com",
++    "uetypsuvrutne.space",
 +    "ueuee.com",
 +    "ueugcuoemyzan.online",
 +    "ueujvfjkukeqf.website",
@@ -88257,6 +88348,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "vfo.voyage-prive.co.uk",
 +    "vfo4.carrefour-banque.fr",
 +    "vfojvcbvfbekp.online",
++    "vfokhxiptwdpx.website",
 +    "vfovdawtkslmt.site",
 +    "vfpdbwwrvkecy.store",
 +    "vfreecams.com",
@@ -88535,6 +88627,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "violentlybashfulpert.com",
 +    "violetcommercial.com",
 +    "violetdemise.com",
++    "violetdrizzle.mobi",
 +    "violetlimitdownstairs.com",
 +    "violettrail.pro",
 +    "violtantlevroom.cfd",
@@ -90996,6 +91089,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "wldyhwenmkmcv.website",
 +    "wlepcrngxyydo.website",
 +    "wlfmddrbvkocw.site",
++    "wlfrlhtjdibif.online",
 +    "wlgivooohhsen.space",
 +    "wlgpiowclziox.space",
 +    "wljmjoptxcish.online",
@@ -92690,6 +92784,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "xbxtrmbiyoqje.site",
 +    "xbykhyteaikob.site",
 +    "xbylfjliltytf.space",
++    "xbzoiljwuzlpf.website",
 +    "xc8yfo8ll29t9l134bh.cfd",
 +    "xcazgiktebquy.website",
 +    "xcbaaofcfwrhc.website",
@@ -93463,6 +93558,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "xvhondwlxrqni.online",
 +    "xviggvimgldin.website",
 +    "xviperonec.com",
++    "xvjucbuxxddal.website",
 +    "xvkseveojmvjk.space",
 +    "xvmedletulrab.space",
 +    "xvmzbkpppasoe.online",
@@ -93720,6 +93816,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "yaqauxdsyigca.site",
 +    "yaqdcfkkxjqkc.space",
 +    "yardanghypnic.cyou",
++    "yardernooked.com",
 +    "yardexhumerthymyl.cyou",
 +    "yardianalytics.com",
 +    "yardr.net",
@@ -94497,6 +94594,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "yqantasacylcf.site",
 +    "yqaxvu.leilian-online.com",
 +    "yqbbainsbsqmb.online",
++    "yqdrqodsptkpq.online",
 +    "yqeaelhqycxcp.website",
 +    "yqepkjcpcxnay.space",
 +    "yqeshhkcliqgh.website",
@@ -95514,6 +95612,7 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +    "zmqjwpuftbdsj.site",
 +    "zmrdjhej.com",
 +    "zmrmnxrykntyd.site",
++    "zmsbredrszniq.space",
 +    "zmtqdeijsqyjj.website",
 +    "zmwoclhxaxwuc.website",
 +    "zmwrbpghsmkgx.online",
@@ -101993,6 +102092,26 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 +const size_t kAegisBlockGenericPathsCount =
 +    sizeof(kAegisBlockGenericPaths) / sizeof(kAegisBlockGenericPaths[0]);
 +
++// First-party platform ad endpoints (wave 193): EasyList's own
++// path rules for youtube.com / googlevideo.com / ytimg.com /
++// youtube-nocookie.com. Checked BEFORE the same-party pass - the
++// only table where blocking the platform's own host is correct.
++const AegisHostPath kAegisFirstPartyAdPaths[] = {
++    {"youtube-nocookie.com", "/api/stats/qoe?"},
++    {"youtube-nocookie.com", "/ptracking?"},
++    {"youtube-nocookie.com", "/robots.txt?"},
++    {"youtube-nocookie.com", "/youtubei/v1/log_event?"},
++    {"youtube.com", "/api/stats/ads?"},
++    {"youtube.com", "/get_video?"},
++    {"youtube.com", "/pagead/"},
++    {"youtube.com", "/pcs/activeview?"},
++    {"youtube.com", "/set_awesome?"},
++    {"youtube.com", "/youtubei/v1/player/ad_break"},
++};
++
++const size_t kAegisFirstPartyAdPathsCount =
++    sizeof(kAegisFirstPartyAdPaths) / sizeof(kAegisFirstPartyAdPaths[0]);
++
 +const char* const kAegisAllowDomains[] = {
 +    "abdulmateen14.workers.dev",
 +    "agis-soc.whf.bz",
@@ -102013,10 +102132,10 @@ index 0000000000000000000000000000000000000000..191e79a49ab2e9eb3b6b60ecfcabd240
 
 diff --git a/services/network/aegis_shield_blocklist.h b/services/network/aegis_shield_blocklist.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c15a4add53ca043a8969ec187c823a74db1379c 100644
+index 0000000000000000000000000000000000000000..682f67f41c3a48188ba52fce88ab60a86587e548 100644
 --- /dev/null
 +++ b/services/network/aegis_shield_blocklist.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -102049,6 +102168,14 @@ index 0000000000000000000000000000000000000000..8c15a4add53ca043a8969ec187c823a7
 +// third-party host (e.g. "/pagead/").
 +extern const char* const kAegisBlockGenericPaths[];
 +extern const size_t kAegisBlockGenericPathsCount;
++
++// First-party platform ad endpoints (wave 193): path rules for
++// youtube.com / googlevideo.com / ytimg.com / youtube-nocookie.com
++// checked before the same-party pass, so YouTube's own ad
++// endpoints (stats/ads, pagead, midroll info) are blocked even
++// though they are same-party requests.
++extern const AegisHostPath kAegisFirstPartyAdPaths[];
++extern const size_t kAegisFirstPartyAdPathsCount;
 +
 +// Exceptions (EasyList/EasyPrivacy @@ whitelist rules) plus the Aegis
 +// ecosystem and sync domains. Always checked before the blocklist.

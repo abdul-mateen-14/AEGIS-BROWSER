@@ -31,6 +31,14 @@ extern const size_t kAegisBlockHostPathsCount;
 extern const char* const kAegisBlockGenericPaths[];
 extern const size_t kAegisBlockGenericPathsCount;
 
+// First-party platform ad endpoints (wave 193): path rules for
+// youtube.com / googlevideo.com / ytimg.com / youtube-nocookie.com
+// checked before the same-party pass, so YouTube's own ad
+// endpoints (stats/ads, pagead, midroll info) are blocked even
+// though they are same-party requests.
+extern const AegisHostPath kAegisFirstPartyAdPaths[];
+extern const size_t kAegisFirstPartyAdPathsCount;
+
 // Exceptions (EasyList/EasyPrivacy @@ whitelist rules) plus the Aegis
 // ecosystem and sync domains. Always checked before the blocklist.
 extern const char* const kAegisAllowDomains[];
