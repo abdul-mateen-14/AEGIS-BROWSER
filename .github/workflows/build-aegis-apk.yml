@@ -232,6 +232,22 @@ jobs:
           if [ ${#patches[@]} -gt 0 ]; then
             for p in $(printf '%s\n' "${patches[@]}" | sort); do
               echo "Applying $(basename "$p")"
+              case "$(basename "$p")" in
+                087-*)
+                  (cd "$WORK/src" && git apply --3way "$p" 2>/dev/null) \
+                    || (cd "$WORK/src" && git apply "$p") \
+                    || { echo "::error::Patch failed: $p"; exit 1; }
+                  M="$WORK/src/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java"
+                  echo "=== POST-087 manager: $(wc -l < "$M" 2>/dev/null || echo ABSENT) lines ==="
+                  sed -n '55,66p' "$M" 2>/dev/null || true
+                  continue ;;
+                191-*)
+                  (cd "$WORK/src" && git apply --3way "$p" 2>/dev/null) \
+                    || (cd "$WORK/src" && git apply "$p") \
+                    || (cd "$WORK/src" && patch -p1 --fuzz=3 --batch < "$p") \
+                    || { echo "::error::Patch failed: $p"; exit 1; }
+                  continue ;;
+              esac
               (cd "$WORK/src" && git apply --3way "$p" 2>/dev/null) \
                 || (cd "$WORK/src" && git apply "$p") \
                 || { echo "::error::Patch failed: $p"; exit 1; }
