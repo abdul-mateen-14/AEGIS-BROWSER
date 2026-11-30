@@ -58,6 +58,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-11-30 (read this first; older rows below are stale)
 
+**UPDATE 16:45Z — second RED fixed (33a17a7), both lanes re-dispatched:**
+- **APK #160 RED (16:25Z; bank gen 46442685376 = 211,698 edges, +18k):** the
+  195 fix WORKED (render_frame_impl.cc compiled clean). New RED = first-ever
+  compile of wave 194 java: `AegisVaultSeal.java:37/:46 cannot find symbol
+  AegisCrypto` — the class lives in `browser.aegis.sync` (patch 087); the new
+  file (package `browser.aegis`) used it with NO import; javac's "missing GN
+  deps" hint = misleading (the gni entry was fine). FIX (33a17a7): added
+  `import org.chromium.chrome.browser.aegis.sync.AegisCrypto;` (ascii order
+  after javax), new-file hunk 80→81. 196's new java files checked = no
+  similar pattern (android-API-only). Validators: 194 ok, 195 ok.
+- **Windows #88 GREEN (r88 mini_installer shipped)** — honesty note: it
+  linked a render_frame_impl.o from a PRE-195 gen (its dispatch head c8bdfe4
+  = landing-only diff vs the bank gen → no patch-set delta → no invalidation
+  → stale object survived), so r88 likely LACKS the wave-195 hook. Successor
+  #89 (id 46465233242, 16:43Z, 33a17a7) resumes with the 194+195 deltas
+  invalidating render_frame_impl.o → r89 = full content.
+- **APK #161** (id 46465189701, 16:43Z, 33a17a7) resumes the 211,698-edge
+  bank; ~3.5k edges left + sign/publish; verdict expected ~17:50Z. If RED
+  again: wave 191/196 surfaces have still never compiled — same protocol
+  (extract error → fix patch → rehearse/validate → push → dispatch).
+
 **APK #159 RED root cause + fix (ad614d4, 2026-11-30 ~14:4xZ):** the RED at
 14:25Z was a REAL compile error, first time wave-195 code ever compiled
 (#157/#158 cap-stopped before reaching this TU): patch
