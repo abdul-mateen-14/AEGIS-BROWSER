@@ -56,7 +56,36 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — snapshot 2026-11-13 12:1xZ (manual checkpoint, no crons)
+## 4. Lane status — LATEST LEDGER 2026-11-30 (read this first; older rows below are stale)
+
+**APK #159 RED root cause + fix (ad614d4, 2026-11-30 ~14:4xZ):** the RED at
+14:25Z was a REAL compile error, first time wave-195 code ever compiled
+(#157/#158 cap-stopped before reaching this TU): patch
+`195-aegis-yt-embedded-ads.patch` injects a JS-strip hook into
+`content/renderer/render_frame_impl.cc` `DidCreateScriptContext` with two V8
+API bugs: (1) `context->GetIsolate()` — no such member in V8 156 → replaced
+with `GetAgentGroupScheduler().Isolate()` (vanilla uses the same call 2 lines
+below); (2) `aegis_script->Run(...).ToLocal(&r);` bare statement discards the
+`[[nodiscard]]` bool under -Werror → wrapped in `if`. Hunk recount 49→52.
+VALIDATION: `git apply` rehearsal against the real vanilla
+156.0.8078.79 render_frame_impl.cc = OK; chain_preflight = 195 ok (115/118,
+3 pre-existing rehearsal-env artifacts). Evidence log:
+/home/z/my-project/scripts/job_141792734473.log (2.9 MB).
+**Gotcha:** the sandbox recycle rolled the local mirror back to 4cafe3b
+(54 patches, missing 052..196) — greps against it lie. ALWAYS
+`git fetch && git reset --hard origin/main` + verify `ls aegis/patches/*.patch | wc -l` = 118 before diagnosing.
+**In flight:** APK #160 id=46442685376 dispatched 14:46Z on ad614d4 (restores
+gen 46402626759 = 193,517 edges; surgical invalidation = render_frame_impl.o
++ dependents only; ~9.5k edges left in phase → sign → publish r160). Windows
+#88 id=46402660382 still in_progress on the BROKEN patch (will RED at the
+same TU or cap-bank; either is fine — its bank survives). **NEXT:** when #88
+concludes, dispatch windows successor (30-min lane rule blocked the earlier
+attempt); when #160 concludes: RED → extract error from log (waves
+194/196 code has ALSO never compiled — more TUs may fail), fix, rehearse,
+push, dispatch; GREEN-cap → dispatch successor; GREEN-artifact → r160 APK is
+on the draft release, notify the user to test.
+
+## 4b. Lane status — snapshot 2026-11-13 12:1xZ (STALE, kept for history)
 
 **WATCHDOG CRONS DISCONTINUED (user order: "cancel all the cron jobs", 2026-11-11).
 FINAL deletion sweep 2026-11-12 00:13–00:16 CST removed SIX jobs: 513824 + 513929 (the
