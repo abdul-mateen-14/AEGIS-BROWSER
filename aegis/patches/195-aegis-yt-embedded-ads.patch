@@ -10,7 +10,7 @@
 
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -4940,6 +4940,49 @@
+@@ -4940,6 +4940,52 @@
                                               int world_id) {
    TRACE_EVENT("navigation", "RenderFrameImpl::DidCreateScriptContext",
                perfetto::Flow::FromPointer(this));
@@ -22,7 +22,7 @@
 +  // as they are assigned; a CSS rule hides ad renderers that later
 +  // fetches build. Main world only, YouTube hosts only.
 +  if (world_id == ISOLATED_WORLD_ID_GLOBAL) {
-+    v8::Isolate* aegis_isolate = context->GetIsolate();
++    v8::Isolate* aegis_isolate = GetAgentGroupScheduler().Isolate();
 +    v8::HandleScope aegis_scope(aegis_isolate);
 +    v8::Local<v8::Context> aegis_context =
 +        v8::Local<v8::Context>::New(aegis_isolate, context);
@@ -54,7 +54,10 @@
 +    v8::Local<v8::Script> aegis_script;
 +    if (v8::Script::Compile(aegis_context, aegis_source).ToLocal(&aegis_script)) {
 +      v8::Local<v8::Value> aegis_result;
-+      aegis_script->Run(aegis_context).ToLocal(&aegis_result);
++      if (!aegis_script->Run(aegis_context).ToLocal(&aegis_result)) {
++        // Run() failed (frame torn down mid-compile) - traps just don't
++        // install; the page keeps its ads but must not crash the renderer.
++      }
 +    }
 +  }
    v8::MicrotasksScope microtasks(GetAgentGroupScheduler().Isolate(),
