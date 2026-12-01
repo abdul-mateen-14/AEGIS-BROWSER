@@ -58,6 +58,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 11:55Z Dec-1 — #163 + #90 GREEN (r163 = review fixwave 197 live); 198 (dino widget off) + probe wave 2 shipped, APK #164 in flight:**
+- **BOTH LANES GREEN**: #163 (e55e9b7) = r163 APK with 401 UX/session reset,
+  password-store retry, YT JSON.parse trap + extended CSS; #90 = r89 windows
+  with the same user-visible fixes. 197 applied 116/119, zero follow-ups.
+- **Probe results (#163 log) gold**: dino widget = manifest receiver
+  `QuickActionSearchWidgetProvider$QuickActionSearchWidgetProviderDino`
+  (label=@string/dino_widget_text, xml=quick_action_search_widget_dino_info).
+  Install-dialog string = in android_webapps_strings.grd; java/layout still
+  unknown (probe wave 1 guessed IDS wrong, came up empty).
+- **198 (87b6b5a, APK #164 id 46640579447, 11:52Z)**: (a) manifest dino
+  receiver block REMOVED -> widget gone from picker (preview drawables stay,
+  dead but harmless; label string may dangle - verify resource build passes);
+  (b) probe wave 2 = dynamic: extract exact IDS from grd -> grep java ->
+  dump R.layout/R.drawable refs -> cat dialog layout @drawable lines ->
+  chrome-logo drawable sweep. Next wave 199 fixes the badge BY NAME.
+- **INCIDENT: local clone was silently rewound to 4cafe3b** (stale
+  origin/main tracking ref + `git reset --hard` before fetch). Caught
+  because the probe step vanished from the workflow file. LESSON: always
+  `git fetch` BEFORE any reset; GitHub push history is the only truth.
+  198 was regenerated on the fresh tree and chain-validated 117/120.
+- Windows lane = idle at r89 GREEN; the dino widget + badge are Android-only.
+
 **UPDATE 05:35Z Dec-1 — r161 review fixwave 197 shipped; #163 + #90 in flight:**
 - **#161 GREEN (33a17a7) = r161 APK; #89 GREEN = r89 windows.** User review
   (screenshots 4994/4995/4996) raised 5 issues; diagnoses + fixes in
