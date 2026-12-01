@@ -1,0 +1,23 @@
+--- a/chrome/android/java/AndroidManifest.xml	2026-12-01 11:49:36.279134405 +0000
++++ b/chrome/android/java/AndroidManifest.xml	2026-12-01 11:49:36.279134405 +0000
+@@ -1027,20 +1027,6 @@
+                 android:resource="@xml/quick_action_search_widget_small_info" />
+         </receiver>
+ 
+-        <receiver
+-        android:name="org.chromium.chrome.browser.quickactionsearchwidget.QuickActionSearchWidgetProvider$QuickActionSearchWidgetProviderDino"
+-        android:label="@string/dino_widget_text"
+-            android:exported="true">
+-            <intent-filter>
+-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+-            </intent-filter>
+-            <intent-filter>
+-                <action android:name="android.intent.action.LOCALE_CHANGED" />
+-            </intent-filter>
+-            <meta-data
+-                android:name="android.appwidget.provider"
+-                android:resource="@xml/quick_action_search_widget_dino_info" />
+-        </receiver>
+ 
+         <!-- Bookmarks widget -->
+         <receiver android:name="com.google.android.apps.chrome.appwidget.bookmarks.BookmarkThumbnailWidgetProvider"

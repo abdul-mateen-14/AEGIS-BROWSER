@@ -351,6 +351,32 @@ jobs:
           echo "=== [probe5] dino info xml preview refs ==="
           grep -rn "dino_preview\|previewImage\|previewLayout" \
             chrome/browser/ui/android/quickactionsearchwidget/java/res/xml/ 2>/dev/null | head -8
+          echo "=== [probe6] exact IDS name for the install-failed message ==="
+          grep -n "cannot be installed" \
+            components/webapps/browser/android/android_webapps_strings.grd | head -3
+          IDS=$(grep "cannot be installed" \
+            components/webapps/browser/android/android_webapps_strings.grd \
+            | grep -o 'IDS_[A-Za-z_0-9]*' | head -1)
+          echo "IDS=$IDS"
+          echo "=== [probe7] code referencing that IDS ==="
+          if [ -n "$IDS" ]; then
+            grep -rn "$IDS" --include=*.java --include=*.kt --include=*.cc \
+              components/ chrome/browser/ui/android 2>/dev/null | head -6
+          fi
+          J=$( [ -n "$IDS" ] && grep -rl "$IDS" --include=*.java --include=*.kt \
+            components/ chrome/browser/ui/android 2>/dev/null | head -1 )
+          echo "=== [probe8] resources used by dialog java ($J) ==="
+          if [ -n "$J" ]; then
+            grep -nE 'R\.layout\.|R\.drawable\.|R\.mipmap\.' "$J" | head -20
+            for n in $(grep -oE 'R\.layout\.[a-z_0-9]+' "$J" | head -3 | sed 's/R\.layout\.//'); do
+              f=$(find components chrome -name "$n.xml" -path "*res*" 2>/dev/null | head -1)
+              echo "--- layout $n -> $f"
+              [ -n "$f" ] && grep -nE '@drawable/|@mipmap/|ImageView|srcCompat' "$f" | head -14
+            done
+          fi
+          echo "=== [probe9] chrome-logo drawable candidates ==="
+          find components chrome -path "*res*" \
+            \( -name "*chrome*logo*" -o -name "ic_chrome*" \) 2>/dev/null | head -8
 
       - name: Build with a time budget (graceful SIGINT stop for banking)
         run: |
