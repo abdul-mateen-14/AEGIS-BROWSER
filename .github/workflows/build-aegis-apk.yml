@@ -377,6 +377,10 @@ jobs:
           echo "=== [probe9] chrome-logo drawable candidates ==="
           find components chrome -path "*res*" \
             \( -name "*chrome*logo*" -o -name "ic_chrome*" \) 2>/dev/null | head -8
+          echo "=== [probe10] PasswordStoreBridge.getAllCredentials throw sites ==="
+          grep -n -A18 "public PasswordCredential\[\] getAllCredentials" \
+            chrome/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java \
+            2>/dev/null | head -30
 
       - name: Build with a time budget (graceful SIGINT stop for banking)
         run: |

@@ -1,0 +1,84 @@
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java	2026-12-01 12:05:08.412493306 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java	2026-12-01 12:05:08.412493306 +0000
+@@ -113,6 +113,12 @@
+ 
+     private String accessToken;
+     private String refreshToken;
++
++    // AEGIS (patch 199): fired whenever the server rotates the refresh
++    // token. The rotation kills the old token ("rotation: old one dies"),
++    // so the new one MUST be persisted immediately or the next restart
++    // restores a dead session - the r161/r163 "Session expired" loop.
++    private Runnable onRotation;
+     private byte[] vaultKey;
+ 
+     public AegisSyncClient(String baseUrl) {
+@@ -121,6 +127,9 @@
+ 
+     public String accessToken() { return accessToken; }
+     public String refreshToken() { return refreshToken; }
++
++    /** AEGIS (patch 199): called after every successful token rotation. */
++    public void setOnRotation(Runnable r) { onRotation = r; }
+     public byte[] vaultKey() { return vaultKey; }
+ 
+     /** The manager owns the session; it pushes tokens in before each call. */
+@@ -246,6 +255,9 @@
+                 new JSONObject().put("refresh_token", refreshToken), false, true);
+         accessToken = data.getString("access_token");
+         this.refreshToken = data.getString("refresh_token");
++        // AEGIS (patch 199): the old refresh token is dead now - let the
++        // manager persist the new pair before anything else can fail.
++        if (onRotation != null) onRotation.run();
+         return data;
+     }
+ 
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java	2026-12-01 12:05:08.412493306 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java	2026-12-01 12:05:08.412493306 +0000
+@@ -289,6 +289,18 @@
+         }
+         mClient.setTokens(mAccessToken, mRefreshToken);
+         mClient.setVaultKey(mVaultKey);
++        // AEGIS (patch 199): persist rotations the moment they happen.
++        // Before this, only the sign-in paths called adopt(), so a refresh
++        // during a later session updated the client but not aegis_id_prefs
++        // - the next restart restored the dead pre-rotation token and the
++        // user had to re-login after every restart (r163 review).
++        mClient.setOnRotation(() -> {
++            String rotated = mClient.refreshToken();
++            if (rotated != null && !rotated.equals(mRefreshToken)) {
++                mRefreshToken = rotated;
++                mPrefs.edit().putString(KEY_REFRESH, rotated).apply();
++            }
++        });
+         return mClient;
+     }
+ 
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-01 12:05:08.412493306 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-01 12:05:08.412493306 +0000
+@@ -189,14 +189,19 @@
+             // AEGIS (patch 197): the store is often just still initialising
+             // on a cold start - retry a few times before giving up, and
+             // reset the counter whenever the store comes back.
+-            if (mStoreRetries < 5) {
++            if (mStoreRetries < 10) {
+                 mStoreRetries++;
+-                mHandler.postDelayed(this::reloadList, 2500);
++                mHandler.postDelayed(this::reloadList, 3000);
+                 addRow(list, "Password store starting\u2026",
+-                        "Loading saved passwords", null);
++                        "Loading saved passwords (attempt "
++                                + mStoreRetries + "/10)", null);
+             } else {
++                // AEGIS (patch 199): show the real exception - after 30 s
++                // this is NOT an init race, and the user report needs the
++                // actual error text to diagnose the hard failure.
+                 addRow(list, "Password store unavailable",
+-                        "Try again in a moment", null);
++                        storeError.toString() + " - tap to retry",
++                        () -> { mStoreRetries = 0; reloadList(); });
+             }
+             return;
+         }
