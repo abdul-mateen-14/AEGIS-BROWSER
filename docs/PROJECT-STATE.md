@@ -58,6 +58,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 14:56Z Dec-1 — #165 RED at the probe step (no compile cost); hardened (4c1cdaa, APK #166 id 46672833486 14:54Z):**
+- #165 died in step 18 (AEGIS resource probe) AFTER gn gen, BEFORE any
+  compile: Actions runs `bash -e`, and my probe wave-2 guards (`[ -n "$f" ] && grep`,
+  `J=$( [ -n ... ] && grep)`) exit 1 whenever the probed resource is absent.
+  A diagnostics step must NEVER fail the build. Fix: `set +e` at probe start
+  + if-guards. Zero compile loss (tree bank = still #163's gen).
+- NOTE: sandbox recycled again and rewound the local clone to 4cafe3b;
+  caught via the missing probe step name, restored from origin (81c7769).
+  SECOND occurrence - ALWAYS `git fetch` + verify `git log` BEFORE editing.
+- #166 = 198+199+hardened probes (probe2 wave + probe10 intact). Verdict
+  next turn: run_verdict.py 46672833486; pull probe2/3 (badge resource
+  names) + probe10 (getAllCredentials throw sites) from the job log.
+
 **UPDATE 12:10Z Dec-1 — r163 review: "Session expired every restart" ROOT-CAUSED + FIXED (199, b16e20b, APK #165 id 46642866124 12:06Z):**
 - User confirmed BOTH r163 issues persist. Password-sync diagnosis:
   **the refresh-token rotation was never persisted.** AegisSyncClient.refresh()
