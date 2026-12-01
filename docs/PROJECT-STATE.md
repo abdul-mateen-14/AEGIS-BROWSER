@@ -58,6 +58,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 12:10Z Dec-1 — r163 review: "Session expired every restart" ROOT-CAUSED + FIXED (199, b16e20b, APK #165 id 46642866124 12:06Z):**
+- User confirmed BOTH r163 issues persist. Password-sync diagnosis:
+  **the refresh-token rotation was never persisted.** AegisSyncClient.refresh()
+  javadoc says "rotation: old one dies"; the 401-retry mints the new pair but
+  only the SIGN-IN paths called adopt(). So: sign-in -> R1 persisted -> next
+  restart restores R1, sync rotates to R2 (RAM only) -> the restart AFTER that
+  restores dead R1 -> 401 -> "Session expired". 197's sessionExpired() then
+  WIPED the session, forcing re-login forever. Fix: client fires onRotation,
+  manager persists the new token immediately (registered in client()).
+- "Password store unavailable": 197's 5x2.5s retry still exhausts = NOT an
+  init race = a hard failure whose text we don't have. 199 instruments the
+  row with the REAL exception text + 10x3s backoff + tap-to-retry; probe10
+  dumps upstream PasswordStoreBridge.getAllCredentials() throw sites. Next
+  report = actionable. DO NOT blind-fix this one.
+- #164 (198+probe2) cancelled 35 min in - superseded by #165 (198+199+probe3);
+  its compile was from the #163 bank anyway, nothing lost.
+- Windows lane idle at r89; these fixes are Android+client-side (no server).
+
 **UPDATE 11:55Z Dec-1 — #163 + #90 GREEN (r163 = review fixwave 197 live); 198 (dino widget off) + probe wave 2 shipped, APK #164 in flight:**
 - **BOTH LANES GREEN**: #163 (e55e9b7) = r163 APK with 401 UX/session reset,
   password-store retry, YT JSON.parse trap + extended CSS; #90 = r89 windows
