@@ -58,6 +58,17 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 15:27Z Dec-1 — #166 RED = runner apt flake (infra, zero code fault); apt retry added (65a7fa8, APK #167 id 46679002624 15:26Z):**
+- #166 died in step 5 (Install JDK): "Connection failed [34.210.25.51 80]"
+  fetching openjdk-17-jdk + libxmu6 from the Ubuntu mirror, apt exit 100.
+  Pure runner network flake - the same step passed in every prior run.
+  NO patch/workflow code involved; nothing to fix in 198/199.
+- Hardening: apt update+install now retries 4x with 20 s backoff (written
+  as if-guards - the `[ x ] && cmd` pattern is FORBIDDEN under bash -e,
+  see the #165 lesson; caught that landmine in my own retry loop draft).
+- #167 = same content as #165/#166 (198+199+probes) + resilient setup.
+  Verdict next turn: run_verdict.py 46679002624.
+
 **UPDATE 14:56Z Dec-1 — #165 RED at the probe step (no compile cost); hardened (4c1cdaa, APK #166 id 46672833486 14:54Z):**
 - #165 died in step 18 (AEGIS resource probe) AFTER gn gen, BEFORE any
   compile: Actions runs `bash -e`, and my probe wave-2 guards (`[ -n "$f" ] && grep`,
