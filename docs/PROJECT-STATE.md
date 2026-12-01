@@ -56,7 +56,38 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — LATEST LEDGER 2026-11-30 (read this first; older rows below are stale)
+## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
+
+**UPDATE 05:35Z Dec-1 — r161 review fixwave 197 shipped; #163 + #90 in flight:**
+- **#161 GREEN (33a17a7) = r161 APK; #89 GREEN = r89 windows.** User review
+  (screenshots 4994/4995/4996) raised 5 issues; diagnoses + fixes in
+  **patch 197 (9dd63f6)**, all hunks generated from the real post-chain
+  tree (chain_preflight scratch) and applied cleanly (116/119):
+  1. *Sync error 401*: refresh token ALSO rejected (179 restore is fine).
+     197 = AegisIdManager.sessionExpired() + actionable "Session expired -
+     sign in to Aegis ID" toast; stale signed-in flag reset on 401.
+  2. *Password store unavailable / restart to finish sync*: cold-start
+     init race - getAllCredentials() throws. 197 = reloadList retries
+     5x2.5s + syncNow snapshot guarded (was an unprotected UI-thread call).
+  3. *YouTube ads still show*: 195 only trapped the 2 global setters; SPA
+     navigations fetch player data via fetch()+JSON.parse and bypass them.
+     197 = JSON.parse trap (all fetched payloads) + extended CSS kill list
+     (feed/promoted/companion/masthead-v3/player-overlay).
+  4. *Shortcut chrome badge (4995) + widget dino preview*: resource names
+     unknown (upstream dialog/webapps sources moved; googlesource dirs
+     404). **APK workflow gained an "AEGIS resource probe" step** (after
+     restore_tree) dumping the install-dialog sources/layouts, manifest
+     dino receiver lines, and dino previewImage refs -> next wave fixes
+     those BY NAME. NOTE: first probe dispatch (#162) died zero-job =
+     YAML parse error (colon in step name); fixed e55e9b7.
+  5. *Incognito long-session / google-sign-in crash*: no tombstone, no
+     repro - NOT patched blind. Ask user for a crash log next review.
+- **In flight: APK #163 (id 46583574878, e55e9b7, 05:31Z) + Windows #90
+  (id 46581255274, 9dd63f6, 05:12Z)** - #90's workflow file untouched by
+  the YAML fix, so it is unaffected; it carries patch 197 (YT hook +
+  session fixes are cross-platform).
+- APK #162 = zero-job failure (e55e9b7's YAML fix supersedes); nothing
+  banked, no compile error, ignore.
 
 **UPDATE 16:45Z — second RED fixed (33a17a7), both lanes re-dispatched:**
 - **APK #160 RED (16:25Z; bank gen 46442685376 = 211,698 edges, +18k):** the
