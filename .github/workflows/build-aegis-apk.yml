@@ -332,7 +332,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/aegis/ci/restore_tree.py" \
             "$WORK/src" "$OUT" "$GITHUB_WORKSPACE" "$VERSION"
 
-      - name: AEGIS resource probe (r161 review: shortcut chrome badge + dino widget)
+      - name: AEGIS resource probe (r161 review - shortcut chrome badge + dino widget)
         run: |
           cd "$WORK/src"
           echo "=== [probe1] Install-and-create-shortcut dialog sources ==="
