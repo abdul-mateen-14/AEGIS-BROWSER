@@ -82,8 +82,18 @@ jobs:
       - name: Install JDK 17, atomic cc wrapper, and add 16 GB swap
         run: |
           set -e
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq openjdk-17-jdk > /dev/null
+          # apt mirrors flake occasionally (APK #166 died here: "Connection
+          # failed" fetching openjdk-17). Retry before giving up.
+          for i in 1 2 3 4; do
+            if sudo apt-get update -qq && \
+               sudo apt-get install -y -qq openjdk-17-jdk > /dev/null; then
+              echo "apt OK on attempt $i"; break
+            fi
+            if [ "$i" = 4 ]; then
+              echo "::error::apt install failed after 4 attempts"; exit 1
+            fi
+            echo "apt attempt $i failed - retrying in 20 s"; sleep 20
+          done
           # Atomic-output compile wrapper: every compiler -o target is written
           # to a temp file and renamed on success only. A build killed at the
           # cap (or stopped for banking) never leaves half-written objects.
