@@ -334,6 +334,11 @@ jobs:
 
       - name: AEGIS resource probe (r161 review - shortcut chrome badge + dino widget)
         run: |
+          # Best-effort diagnostics ONLY: never fail the build. Actions run
+          # with bash -e, and several probe guards below legitimately exit
+          # non-zero when a resource is absent - APK #165 died here, after
+          # gn gen and before a single compile, because of that.
+          set +e
           cd "$WORK/src"
           echo "=== [probe1] Install-and-create-shortcut dialog sources ==="
           grep -rln "This app cannot be installed\|IDS_INSTALL_AND_CREATE" \
@@ -363,15 +368,20 @@ jobs:
             grep -rn "$IDS" --include=*.java --include=*.kt --include=*.cc \
               components/ chrome/browser/ui/android 2>/dev/null | head -6
           fi
-          J=$( [ -n "$IDS" ] && grep -rl "$IDS" --include=*.java --include=*.kt \
-            components/ chrome/browser/ui/android 2>/dev/null | head -1 )
+          J=""
+          if [ -n "$IDS" ]; then
+            J=$(grep -rl "$IDS" --include=*.java --include=*.kt \
+              components/ chrome/browser/ui/android 2>/dev/null | head -1)
+          fi
           echo "=== [probe8] resources used by dialog java ($J) ==="
           if [ -n "$J" ]; then
             grep -nE 'R\.layout\.|R\.drawable\.|R\.mipmap\.' "$J" | head -20
             for n in $(grep -oE 'R\.layout\.[a-z_0-9]+' "$J" | head -3 | sed 's/R\.layout\.//'); do
               f=$(find components chrome -name "$n.xml" -path "*res*" 2>/dev/null | head -1)
               echo "--- layout $n -> $f"
-              [ -n "$f" ] && grep -nE '@drawable/|@mipmap/|ImageView|srcCompat' "$f" | head -14
+              if [ -n "$f" ]; then
+                grep -nE '@drawable/|@mipmap/|ImageView|srcCompat' "$f" | head -14
+              fi
             done
           fi
           echo "=== [probe9] chrome-logo drawable candidates ==="
