@@ -332,6 +332,26 @@ jobs:
           python3 "$GITHUB_WORKSPACE/aegis/ci/restore_tree.py" \
             "$WORK/src" "$OUT" "$GITHUB_WORKSPACE" "$VERSION"
 
+      - name: AEGIS resource probe (r161 review: shortcut chrome badge + dino widget)
+        run: |
+          cd "$WORK/src"
+          echo "=== [probe1] Install-and-create-shortcut dialog sources ==="
+          grep -rln "This app cannot be installed\|IDS_INSTALL_AND_CREATE" \
+            chrome/browser/ui/android components/webapps 2>/dev/null | head -8
+          echo "=== [probe2] java files referencing that string id ==="
+          grep -rln "IDS_INSTALL_AND_CREATE_SHORTCUT\|install_and_create_shortcut" \
+            chrome/browser/ui/android/java components/webapps 2>/dev/null | head -8
+          echo "=== [probe3] icon resources in the add-to-homescreen layouts ==="
+          for f in $(grep -rln "install_and_create_shortcut\|add_to_homescreen" \
+            chrome/browser/ui/android/java/res/layout components/webapps/ui/android/java/res/layout 2>/dev/null | head -4); do
+            echo "--- $f"; grep -nE "@drawable/|@mipmap/|srcCompat|ImageView" "$f" | head -12; done
+          echo "=== [probe4] dino quick-action widget receivers in manifest ==="
+          grep -n "QuickActionSearchWidget\|quick_action_search_widget" \
+            chrome/android/java/AndroidManifest.xml | head -12
+          echo "=== [probe5] dino info xml preview refs ==="
+          grep -rn "dino_preview\|previewImage\|previewLayout" \
+            chrome/browser/ui/android/quickactionsearchwidget/java/res/xml/ 2>/dev/null | head -8
+
       - name: Build with a time budget (graceful SIGINT stop for banking)
         run: |
           set +e

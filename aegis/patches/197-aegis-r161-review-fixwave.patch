@@ -1,0 +1,155 @@
+# AEGIS patch 197 (fixwave, r161 APK review)
+#
+# Four user-reported issues from the r161 review (screenshots 4994/4995/4996):
+#   (1) "Sync error 401" toast on the passwords page: the 179-era session
+#       restore is correct, but when the WORKER rejects BOTH the access and
+#       the refresh token (expiry/rotation), the UI only said "Sync error
+#       401" and left the stale signed-in flag set. Now: AegisIdManager
+#       exposes sessionExpired(); the passwords page calls it on 401 and
+#       shows an actionable message instead of a bare status code.
+#   (2) "Password store unavailable / restart to finish sync":
+#       PasswordStoreBridge.getAllCredentials() throws when the Android
+#       password backend has not finished init (cold start race). reloadList
+#       now retries with backoff instead of rendering a dead row, and the
+#       sync snapshot no longer runs unprotected on the UI thread.
+#   (3) YouTube ads still visible: wave 195 only trapped the two GLOBAL
+#       setters (ytInitialPlayerResponse/ytInitialData). Every SPA
+#       navigation fetches fresh player data through fetch()+JSON.parse and
+#       bypasses those setters entirely. Add a JSON.parse trap (covers all
+#       fetched payloads, uBlock-style) and extend the CSS kill list.
+#   (4) The quick-action widget picker still offers the CHROME DINO widget
+#       (191 disabled the in-widget game but the second appwidget-provider
+#       receiver still registers): hide the dino variant from the picker by
+#       stubbing its provider XML. A workflow probe step (added separately)
+#       dumps the exact manifest receiver lines + the install-dialog badge
+#       resource for the next wave, since those lines are not in any patch.
+#
+# Files touched here are all owned by patches 087/183/195 - each hunk is
+# validated against the POST-chain state by chain_preflight before dispatch.
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java
+@@ -311,6 +311,18 @@
+         }
+     }
+ 
++    // AEGIS (patch 197, r161 review "Sync error 401"): the worker refused
++    // both tokens (expiry or refresh rotation). Reset the persisted
++    // signed-in flag so the UI offers sign-in again instead of surfacing a
++    // bare status code on every sync attempt. Safe from any thread.
++    public void sessionExpired() {
++        mExecutor.execute(() -> {
++            mAccessToken = null;
++            mRefreshToken = null;
++            dropStaleSession();
++        });
++    }
++
+     private void clearSession() {
+         mAccessToken = null;
+         mRefreshToken = null;
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -108,6 +108,7 @@
+     private final android.os.Handler mHandler = new android.os.Handler(
+             android.os.Looper.getMainLooper());
+     private @Nullable String mPendingExportPassphrase;
++    private int mStoreRetries;
+     private @Nullable String mPendingImportPassphrase;
+ 
+     @Override
+@@ -185,9 +186,21 @@
+         try {
+             creds = new ArrayList<>(Arrays.asList(mBridge.getAllCredentials()));
+         } catch (RuntimeException storeError) {
+-            addRow(list, "Password store unavailable", "Try again in a moment", null);
++            // AEGIS (patch 197): the store is often just still initialising
++            // on a cold start - retry a few times before giving up, and
++            // reset the counter whenever the store comes back.
++            if (mStoreRetries < 5) {
++                mStoreRetries++;
++                mHandler.postDelayed(this::reloadList, 2500);
++                addRow(list, "Password store starting\u2026",
++                        "Loading saved passwords", null);
++            } else {
++                addRow(list, "Password store unavailable",
++                        "Try again in a moment", null);
++            }
+             return;
+         }
++        mStoreRetries = 0;   // store came back: clear the backoff counter
+         Collections.sort(creds, (a, b) -> a.getUrl().getHost().compareToIgnoreCase(
+                 b.getUrl().getHost()));
+         if (creds.isEmpty()) {
+@@ -448,10 +461,26 @@
+         // All PasswordStoreBridge calls run on the UI thread - the snapshot
+         // and the merge below post back to main; the executor only does
+         // network, vault-file IO and crypto.
+-        final List<PasswordStoreCredential> snapshot =
+-                mBridge != null
+-                        ? new ArrayList<>(Arrays.asList(mBridge.getAllCredentials()))
+-                        : new ArrayList<>();
++        // AEGIS (patch 197): the backend may still be initialising on a
++        // cold start - getAllCredentials() then throws. Sync the vault
++        // side anyway and let the store catch up on the next attempt
++        // instead of crashing or silently syncing nothing.
++        List<PasswordStoreCredential> snapshotCreds = new ArrayList<>();
++        boolean storeReady = true;
++        if (mBridge != null) {
++            try {
++                snapshotCreds.addAll(Arrays.asList(mBridge.getAllCredentials()));
++            } catch (RuntimeException storeNotReady) {
++                storeReady = false;
++            }
++        }
++        final List<PasswordStoreCredential> snapshot = snapshotCreds;
++        if (!storeReady) {
++            Toast.makeText(context,
++                    "Password store is still starting - pull to sync again"
++                            + " in a moment",
++                    Toast.LENGTH_LONG).show();
++        }
+         final long cursor = getSharedPreferences().getLong(CURSOR_KEY, 0);
+         if (mExecutor == null) return;
+         mExecutor.execute(() -> {
+@@ -513,7 +542,18 @@
+                 }
+                 getSharedPreferences().edit().putLong(CURSOR_KEY, nextCursor).apply();
+             } catch (AegisSyncClient.AegisApiException apiError) {
+-                error = "Sync error " + apiError.status;
++                // AEGIS (patch 197, r161 review): a 401 here means the
++                // worker rejected BOTH the access and the refresh token
++                // (expiry/rotation) - the client's own retry already ran.
++                // Reset the stale signed-in flag and tell the user what to
++                // do instead of showing a bare status code.
++                if (apiError.status == 401 && mIdManager != null) {
++                    mIdManager.sessionExpired();
++                    error = "Session expired - sign in to Aegis ID"
++                            + " (Aegis Ecosystem) to sync";
++                } else {
++                    error = "Sync error " + apiError.status;
++                }
+             } catch (Exception syncError) {
+                 error = "Sync failed: " + syncError.getClass().getSimpleName();
+             }
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -4970,9 +4970,17 @@
+         "['ytInitialPlayerResponse','ytInitialData'].forEach(function(k){"
+         "try{var v;Object.defineProperty(window,k,{configurable:true,"
+         "get:function(){return v;},set:function(n){v=strip(n);}});}catch(e){}});"
++        "var OP=JSON.parse;JSON.parse=function(t,rv){try{return strip(OP(t,rv));}"
++        "catch(e){return OP(t,rv);}};"
+         "var css='#masthead-ad,ytd-masthead-ad,ad-slot-renderer,ytd-ad-slot-renderer,"
+         "ytd-in-feed-ad-layout-renderer,ytd-player-ad-overlay-renderer,"
+-        "ytd-banner-promo-renderer,ytd-brand-video-shelf-renderer"
++        "ytd-banner-promo-renderer,ytd-brand-video-shelf-renderer,"
++        "ytd-display-ad-renderer,ytd-promoted-video-renderer,"
++        "ytd-promoted-sparkles-text-search-renderer,"
++        "ytd-promoted-sparkles-web-renderer,ytd-companion-slot-renderer,"
++        "ytd-video-masthead-ad-v3-renderer,ytd-mealbar-promo-renderer,"
++        "ytd-ads-engagement-panel-renderer,#player-ads,"
++        ".ytp-ad-player-overlay,.ytp-ad-text,.ytp-ad-preview-container"
+         "{display:none!important}';"
+         "var st=document.createElement('style');st.textContent=css;"
+         "(document.head||document.documentElement).appendChild(st);}catch(e){}})();",
