@@ -1,0 +1,84 @@
+--- a/chrome/android/java/src/org/chromium/chrome/browser/quickactionsearchwidget/QuickActionSearchWidgetProvider.java	2026-12-02 10:43:24.862636982 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/quickactionsearchwidget/QuickActionSearchWidgetProvider.java	2026-12-02 10:43:24.862636982 +0000
+@@ -96,29 +96,9 @@
+         return options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
+     }
+ 
+-    /**
+-     * A sub class of {@link QuickActionSearchWidgetProvider} that provides the widget that only
+-     * contains a touch surface for launching the Dino game.
+-     */
+-    public static class QuickActionSearchWidgetProviderDino
+-            extends QuickActionSearchWidgetProvider {
+-        @Override
+-        RemoteViews createWidget(
+-                Context context,
+-                SearchActivityPreferences prefs,
+-                int areaWidthDp,
+-                int areaHeightDp) {
+-            return getDelegate()
+-                    .createDinoWidgetRemoteViews(
+-                            context,
+-                            new SearchActivityClientImpl(
+-                                    context, IntentOrigin.QUICK_ACTION_SEARCH_WIDGET),
+-                            prefs,
+-                            areaWidthDp,
+-                            areaHeightDp);
+-        }
+-    }
+-
++    // AEGIS (patch 201): the QuickActionSearchWidgetProviderDino subclass
++    // was removed together with its manifest receiver (patch 198) - the
++    // launcher picker no longer offers the Dino widget.
+     private static @Nullable QuickActionSearchWidgetProviderDelegate sDelegate;
+ 
+     @Override
+@@ -335,7 +315,12 @@
+      * initialized.
+      */
+     public static void initialize() {
+-        QuickActionSearchWidgetProvider dinoWidget = new QuickActionSearchWidgetProviderDino();
++        // AEGIS (patch 201): only the search widget exists now. The old code
++        // also constructed QuickActionSearchWidgetProviderDino and later
++        // enabled it via PackageManager - against a component that patch 198
++        // removed from the manifest. setComponentEnabledSetting() threw
++        // IllegalArgumentException on a BEST_EFFORT background task, one
++        // crash per launch (r168 review crash logs).
+         QuickActionSearchWidgetProvider smallWidget = new QuickActionSearchWidgetProviderSearch();
+ 
+         PostTask.postTask(
+@@ -357,7 +342,6 @@
+                         // The device does not support widgets. Abort.
+                         return;
+                     }
+-                    dinoWidget.updateWidgets(context, manager, prefs, null);
+                     smallWidget.updateWidgets(context, manager, prefs, null);
+                 });
+     }
+@@ -375,8 +359,6 @@
+             boolean shouldEnableQuickActionSearchWidget, boolean shouldEnableDinoVariant) {
+         setWidgetComponentEnabled(
+                 QuickActionSearchWidgetProviderSearch.class, shouldEnableQuickActionSearchWidget);
+-        setWidgetComponentEnabled(
+-                QuickActionSearchWidgetProviderDino.class, shouldEnableDinoVariant);
+     }
+ 
+     /**
+@@ -403,8 +385,14 @@
+                         : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+ 
+         ComponentName componentName = new ComponentName(context, component);
+-        context.getPackageManager()
+-                .setComponentEnabledSetting(
+-                        componentName, componentEnabledState, PackageManager.DONT_KILL_APP);
++        try {
++            context.getPackageManager()
++                    .setComponentEnabledSetting(
++                            componentName, componentEnabledState, PackageManager.DONT_KILL_APP);
++        } catch (IllegalArgumentException e) {
++            // AEGIS (patch 201): never crash over a component that is not in
++            // the manifest (e.g. a variant removed by a patch like the Dino
++            // widget). The enable request is simply ignored.
++        }
+     }
+ }
