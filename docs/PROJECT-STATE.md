@@ -58,6 +58,34 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 11:10Z Dec-2 — r168 review: CRASH root-caused (my 198 bug) + fixed (201 in #169); wave B shipped (202/203/204 @ 7e45387), dispatch #170 queued after #169:**
+- User shipped 3 identical crash logs: `IllegalArgumentException: Component
+  class o6c does not exist` on ThreadPoolForeg, one per launch. ROOT: 198
+  removed the Dino widget receiver from the manifest but
+  QuickActionSearchWidgetProvider.initialize() (BEST_EFFORT task) still
+  constructed the Dino provider and called setComponentEnabledSetting() on
+  the now-missing component. 201 = remove the Dino variant from the updater
+  path + guard the enable call (5a98a36, APK #169 46864145605 10:44Z).
+  LESSON: manifest-only component removal MUST be paired with the java
+  updater/enabler path - always grep the whole class before removing a
+  receiver.
+- 202: "Add bookmark" + "Add to reading list" tiles in AegisMenuSheet
+  (stock ids bookmark_this_page_id / add_to_reading_list_menu_id - verified
+  in upstream 156 ids.xml BEFORE writing, per the #167 lesson).
+- 203: DialogWhenLarge dialogs render in a fullscreen TRANSLUCENT wrapper ->
+  page text bleeds through dialog text ("text overlapping"). Real blur is
+  IMPOSSIBLE on the reviewer's Infinix (HiOS disables cross-window blur,
+  cf. patch 153); fix = opaque blackwave wrapper (extends 182's pins).
+- 204 = background audio playback: adopted Cromite's
+  Allow-playing-audio-in-background.patch VERBATIM (GPL-3.0, AlexeyBarabash
+  via uazo/cromite; apply-check verified on 156.0.8078.79 before adopting).
+  YT Music etc. keep playing across tab switch / background / screen-off.
+- Same-name download "blocked" = NOT yet reproduced in code; our patches
+  never touched downloads (grep-verified). probe12 dumps the duplicate-
+  download decision code for an informed fix next wave. User repro details
+  requested (site, file type, exact behavior).
+- probe11/13 added: homescreen dialog layout + selection toolbar files.
+
 **UPDATE 03:33Z Dec-2 — #167 RED = real 199 compile error, fixed as 200 (80b474c, APK #168 id 46803234892 03:31Z):**
 - #167 got all the way to chrome_java javac and died: 199's tap-to-retry
   lambda passed a Runnable as addRow's 4th param, which is a **String key**
