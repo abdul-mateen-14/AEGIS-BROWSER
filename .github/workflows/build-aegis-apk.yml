@@ -399,8 +399,14 @@ jobs:
             \( -name "*chrome*logo*" -o -name "ic_chrome*" \) 2>/dev/null | head -8
           echo "=== [probe10] PasswordStoreBridge.getAllCredentials throw sites ==="
           grep -n -A18 "public PasswordCredential\[\] getAllCredentials" \
-            chrome/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java \
+            chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java \
             2>/dev/null | head -30
+          echo "=== [probe14] bridge JNI registration evidence ==="
+          grep -n "include\|InsertPasswordCredentialInProfileStoreForTesting\|RemovePasswordCredential" \
+            chrome/browser/password_manager/android/password_store_bridge.cc 2>/dev/null | head -12
+          grep -rn "insertPasswordCredentialInProfileStoreForTesting\|removePasswordCredential" \
+            chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java 2>/dev/null | head -8
+          find out/arm64/gen -name "*PasswordStoreBridge*jni*" 2>/dev/null | head -4
           echo "=== [probe11] add-to-homescreen dialog layout ==="
           grep -rn "add_to_homescreen\|AddToHomescreen" \
             components/webapps/browser/android/java/res 2>/dev/null | head -6
