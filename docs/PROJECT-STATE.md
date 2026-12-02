@@ -58,6 +58,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 14:45Z Dec-2 — r170 review: 203 REGRESSED our glass sheets (5062), stock-dialog bleed root-caused to semi-transparent dialog_bg_color; 206 reverts 203 + overrides the color opaque; #170 GREEN; #171 dispatched (205+206 @ 226d0bd, 46906124859 14:44Z):**
+- User 3-screenshot review: (5062) our own glass sheet's options became
+  INVISIBLE - cause = 203's opaque DialogWhenLarge wrapper: our sheets are
+  hosted in DialogWhenLarge dialogs, so the opaque window blacked out the
+  area around the sheet card and the glass tiles went dark-on-dark. REVERTED
+  in 206 (restore self-closing DayNight.DialogWhenLarge).
+- (5063 long-press options, 5064 Add shortcut) = the stock dialogs the user
+  meant all along: upstream `dialog_bg_color` (browser_ui/widget) is
+  SEMI-TRANSPARENT BY DESIGN -> page bleeds through every stock dialog card.
+  206 overrides dialog_bg_color opaque per mode in aegis_tokens
+  (aegis_dialog_card: light #FFF6F6F7, night #FF1C1E22). One attr = all
+  stock AlertDialogs. Blur stays impossible on the Infinix (OS-disabled).
+- (5065) sync toast unchanged - expected: 205 (verbatim error surface) is
+  NOT in r170; it ships in #171. The user's next toast text = the bridge
+  root cause.
+- probe15 added (dialog_bg_color defs + modal dialog bg). #170 = 46886170640
+  = success 14:25Z (wave B 202/203/204 shipped to the user).
+
 **UPDATE 13:05Z Dec-2 — #169 GREEN confirmed by user (CRASH FIXED); the remaining "same error" = the password-store WRITE bridge, now instrumented (205 @ a112677, APK #171 queued after #170):**
 - User screenshot (5060.png): passwords page renders, list EMPTY, toast
   "Password store unavailable - restart to finish sync". Reading the code:
