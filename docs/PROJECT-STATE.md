@@ -58,6 +58,20 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 03:33Z Dec-2 — #167 RED = real 199 compile error, fixed as 200 (80b474c, APK #168 id 46803234892 03:31Z):**
+- #167 got all the way to chrome_java javac and died: 199's tap-to-retry
+  lambda passed a Runnable as addRow's 4th param, which is a **String key**
+  ('String is not a functional interface' at AegisPasswordsSettings:202).
+  Ninja stopped at [685/4074] after 11 min; tree banked (BUILD_REASON=error).
+- 200 (22 lines): keep the real-exception row, set the retry click listener
+  on the RETURNED Preference (same pattern as the credential rows). Chain
+  119/122. #168 resumes from the banked tree = only the delta recompiles.
+- LESSON: javac cannot be run locally in preflight - patch edit scripts must
+  mirror EXISTING call signatures instead of guessing them. Grep the real
+  signature BEFORE writing a call (would have caught this in 10 s).
+- The 199 fixes themselves (rotation persist + store error text) are intact
+  in 200's version; #168 = first build with a compilable full fixwave.
+
 **UPDATE 15:27Z Dec-1 — #166 RED = runner apt flake (infra, zero code fault); apt retry added (65a7fa8, APK #167 id 46679002624 15:26Z):**
 - #166 died in step 5 (Install JDK): "Connection failed [34.210.25.51 80]"
   fetching openjdk-17-jdk + libxmu6 from the Ubuntu mirror, apt exit 100.
