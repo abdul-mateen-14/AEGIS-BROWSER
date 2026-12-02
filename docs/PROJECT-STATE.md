@@ -58,6 +58,32 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 17:00Z Dec-2 — r171 RED (my 206 aapt2 bug) root-caused; 207 five-part wave pushed (644fd49); APK #172 + Windows #91 dispatched:**
+- #171 RED: 206 overrode dialog_bg_color (a ColorStateList, browser_ui_styles
+  color/) with a flat <color> -> aapt2 type conflict. 207A = same-type
+  selector overrides (color/ + color-night/). LESSON: check the resource TYPE
+  (color/ dir = CGL, values/ = flat) before overriding.
+- De-google (user 5066/5067): App Info "Additional settings in the app" =
+  AutofillOptionsLauncher's APPLICATION_PREFERENCES filter -> Google autofill
+  picker. Filter removed (207B); NoDisplay activity kept (no gni change).
+- Background playback (user: still not working on r170): traced 156 WMPI -
+  Brave 204 only disabled background SUSPEND; the pause still happened via
+  is_background_video_playback_enabled_=false on Android (pauses BEFORE the
+  audio check), OnPageHidden/OnFrameHidden revoking
+  allow_background_video_playback_, and ShouldDisableVideoWhenHidden freezing
+  the video track. All three fixed (207C). Verified APIs: TabRemover close
+  path reused from AegisTabGridSheet.
+- Downloads (user: "page sticks for confirming download dialog"): native
+  waits onComplete/onConfirmed while DownloadDialogBridge/
+  InsecureDownloadDialogBridge dialogs fail to render on the Infinix (same
+  class as 133) - first download parks, later ones queue. Both bridges
+  auto-accept now (207D).
+- Feature: dock right-half long-press closes the current tab + toast (207E).
+- chain_preflight note: it seeds ONLY patched files (minimal tree) - a file
+  missing from /tmp/chain_test is NOT a real deletion; check before diagnosing.
+- #172 = 46930186242 16:57Z @ 644fd49 (205+206+207 full wave). Windows #91 =
+  46930221075 (first run since #39; workflow 359/40 fix already on origin).
+
 **UPDATE 14:45Z Dec-2 — r170 review: 203 REGRESSED our glass sheets (5062), stock-dialog bleed root-caused to semi-transparent dialog_bg_color; 206 reverts 203 + overrides the color opaque; #170 GREEN; #171 dispatched (205+206 @ 226d0bd, 46906124859 14:44Z):**
 - User 3-screenshot review: (5062) our own glass sheet's options became
   INVISIBLE - cause = 203's opaque DialogWhenLarge wrapper: our sheets are
