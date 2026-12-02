@@ -407,6 +407,12 @@ jobs:
           grep -rn "insertPasswordCredentialInProfileStoreForTesting\|removePasswordCredential" \
             chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java 2>/dev/null | head -8
           find out/arm64/gen -name "*PasswordStoreBridge*jni*" 2>/dev/null | head -4
+          echo "=== [probe15] dialog_bg_color definitions + modal dialog bg ==="
+          grep -rn "dialog_bg_color" \
+            components/browser_ui/widget/android/java/res \
+            ui/android/java/res values override 2>/dev/null | head -10
+          grep -rn "modal_dialog_bg\|ModalDialog.*Background\|dialog_bg" \
+            components/browser_ui/widget/android/java/res/drawable 2>/dev/null | head -8
           echo "=== [probe11] add-to-homescreen dialog layout ==="
           grep -rn "add_to_homescreen\|AddToHomescreen" \
             components/webapps/browser/android/java/res 2>/dev/null | head -6

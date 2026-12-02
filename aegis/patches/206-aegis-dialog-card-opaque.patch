@@ -1,0 +1,48 @@
+--- a/components/browser_ui/theme/android/java/res/values-night/themes.xml	2026-12-02 14:43:27.743033935 +0000
++++ b/components/browser_ui/theme/android/java/res/values-night/themes.xml	2026-12-02 14:43:27.743033935 +0000
+@@ -15,15 +15,6 @@
+         <item name="colorSurfaceContainerHigh">@color/gm3_baseline_surface_container_high_dark</item>
+         <item name="colorSurfaceContainerHighest">@color/gm3_baseline_surface_container_highest_dark</item>
+     </style>
+-    <!-- AEGIS (patch 203, r168 review): the stock DialogWhenLarge wrapper is
+-         a fullscreen TRANSLUCENT window - the web page behind shows through
+-         and its text collides with the dialog text (shortcut form, link
+-         options, download warnings). Blur is disabled at the OS level on the
+-         reviewer's device, so glass blur can never apply there; an opaque
+-         blackwave wrapper is the correct readable fallback. -->
+-    <style name="Theme.BrowserUI.DayNight.DialogWhenLarge" parent="Theme.BrowserUI.Dark.DialogWhenLarge">
+-        <item name="android:colorBackground">@color/aegis_bg</item>
+-        <item name="android:windowBackground">@color/aegis_bg</item>
+-    </style>
++    <style name="Theme.BrowserUI.DayNight.DialogWhenLarge" parent="Theme.BrowserUI.Dark.DialogWhenLarge"/>
+     <style name="Theme.BrowserUI.DayNight.AlertDialog.NoActionBar" parent="Theme.BrowserUI.Dark.AlertDialog.NoActionBar"/>
+ </resources>
+
+--- a/chrome/android/java/res/values/aegis_tokens.xml	2026-12-02 14:43:27.744033939 +0000
++++ b/chrome/android/java/res/values/aegis_tokens.xml	2026-12-02 14:43:27.744033939 +0000
+@@ -125,4 +125,10 @@
+     <string name="aegis_payment_card_summary">Save a payment method on this device to autofill it for purchases made in Aegis.</string>
+     <string name="aegis_dock_edit_address">Edit address</string>
+     <string name="aegis_dock_suggestions">Suggestions</string>
++    <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
++    <color name="aegis_dialog_card">#FFF6F6F7</color>
++    <!-- AEGIS (patch 206, r170 screenshots 5063/5064): upstream's
++         dialog_bg_color is semi-transparent, so the web page bleeds
++         through every stock dialog card. Opaque, per mode. -->
++    <color name="dialog_bg_color">@color/aegis_dialog_card</color>
+ </resources>
+
+--- a/chrome/android/java/res/values-night/aegis_tokens.xml	2026-12-02 14:43:27.745033945 +0000
++++ b/chrome/android/java/res/values-night/aegis_tokens.xml	2026-12-02 14:43:27.745033945 +0000
+@@ -33,5 +33,11 @@
+     <color name="aegis_glass_text_secondary">#99F4F4F5</color>
+     <color name="aegis_glass_icon">#F0F4F4F5</color>
+     <color name="aegis_glass_icon_pressed">#40FFFFFF</color>
++    <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
++    <color name="aegis_dialog_card">#FF1C1E22</color>
++    <!-- AEGIS (patch 206, r170 screenshots 5063/5064): upstream's
++         dialog_bg_color is semi-transparent, so the web page bleeds
++         through every stock dialog card. Opaque, per mode. -->
++    <color name="dialog_bg_color">@color/aegis_dialog_card</color>
+ </resources>
+ 
