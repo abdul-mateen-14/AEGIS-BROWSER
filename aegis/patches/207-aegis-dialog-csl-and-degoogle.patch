@@ -1,0 +1,244 @@
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -500,8 +500,12 @@
+       request_routing_token_cb_(std::move(request_routing_token_cb)),
+       media_metrics_provider_(std::move(metrics_provider)),
+       is_background_suspend_enabled_(is_background_suspend_enabled),
+-      is_background_video_playback_enabled_(
+-          is_background_video_playback_enabled),
++      // AEGIS (patch 207): force-enable background video playback. On
++      // Android upstream passes false here, which makes
++      // ShouldPausePlaybackWhenHidden() pause BEFORE checking audio -
++      // the reason the Brave background-audio patch alone did not give
++      // working background playback.
++      is_background_video_playback_enabled_(true),
+       is_background_video_track_optimization_supported_(
+           is_background_video_track_optimization_supported),
+       simple_watch_timer_(
+@@ -2651,10 +2655,8 @@
+ void WebMediaPlayerImpl::OnPageHidden() {
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+ 
+-  // Backgrounding a video requires a user gesture to resume playback.
+-  if (IsPageHidden()) {
+-    allow_background_video_playback_ = false;
+-  }
++  // AEGIS (patch 207): page hidden must not revoke background playback -
++  // hiding the page is exactly when background playback should continue.
+ 
+   if (watch_time_reporter_)
+     watch_time_reporter_->OnHidden();
+@@ -2772,10 +2774,7 @@
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+   is_frame_hidden_ = true;
+ 
+-  // Backgrounding a video requires a user gesture to resume playback.
+-  if (IsFrameHidden()) {
+-    allow_background_video_playback_ = false;
+-  }
++  // AEGIS (patch 207): same as above - do not revoke on frame hidden.
+ 
+   if (watch_time_reporter_) {
+     watch_time_reporter_->OnHidden();
+@@ -3821,16 +3820,20 @@
+     return false;
+   }
+ 
+-  // Videos shorter than the maximum allowed keyframe distance can be optimized.
++  // AEGIS (patch 207): never disable the video track in background -
++  // upstream's keyframe optimization freezes the picture while audio
++  // keeps playing, which users report as "background video broken".
++  // (Upstream returned true for short videos / short average keyframe
++  // distance; both now false.)
+   base::TimeDelta duration = GetPipelineMediaDuration();
+   if (duration < kMaxKeyframeDistanceToDisableBackgroundVideo) {
+-    return true;
++    return false;
+   }
+ 
+   // Otherwise, only optimize videos with shorter average keyframe distance.
+-  auto stats = GetPipelineStatistics();
+-  return stats.video_keyframe_distance_average <
+-         kMaxKeyframeDistanceToDisableBackgroundVideo;
++  // AEGIS (patch 207): upstream returned a keyframe-distance heuristic that
++  // disables the video track while hidden; never disable it.
++  return false;
+ }
+ 
+ void WebMediaPlayerImpl::UpdateBackgroundVideoOptimizationState() {
+
+--- a/chrome/android/java/res/values/aegis_tokens.xml
++++ b/chrome/android/java/res/values/aegis_tokens.xml
+@@ -127,8 +127,4 @@
+     <string name="aegis_dock_suggestions">Suggestions</string>
+     <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
+     <color name="aegis_dialog_card">#FFF6F6F7</color>
+-    <!-- AEGIS (patch 206, r170 screenshots 5063/5064): upstream's
+-         dialog_bg_color is semi-transparent, so the web page bleeds
+-         through every stock dialog card. Opaque, per mode. -->
+-    <color name="dialog_bg_color">@color/aegis_dialog_card</color>
+ </resources>
+
+--- a/chrome/android/java/res/values-night/aegis_tokens.xml
++++ b/chrome/android/java/res/values-night/aegis_tokens.xml
+@@ -35,9 +35,5 @@
+     <color name="aegis_glass_icon_pressed">#40FFFFFF</color>
+     <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
+     <color name="aegis_dialog_card">#FF1C1E22</color>
+-    <!-- AEGIS (patch 206, r170 screenshots 5063/5064): upstream's
+-         dialog_bg_color is semi-transparent, so the web page bleeds
+-         through every stock dialog card. Opaque, per mode. -->
+-    <color name="dialog_bg_color">@color/aegis_dialog_card</color>
+ </resources>
+ 
+
+--- /dev/null
++++ b/chrome/android/java/res/color/dialog_bg_color.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (patch 207, fixes #171 aapt2): upstream's dialog_bg_color is a
++     ColorStateList (browser_ui_styles color/), so the opaque override must
++     also be a ColorStateList. Opaque light card - fixes the page bleeding
++     through stock dialogs (r170 screenshots 5063/5064). -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++  <item android:color="#FFF6F6F7"/>
++</selector>
+
+--- /dev/null
++++ b/chrome/android/java/res/color-night/dialog_bg_color.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (patch 207, fixes #171 aapt2): same-type (ColorStateList)
++     override of upstream dialog_bg_color, night variant. Opaque dark card. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++  <item android:color="#FF1C1E22"/>
++</selector>
+
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -555,17 +555,16 @@
+             </intent-filter>
+         </activity>
+ 
++        <!-- AEGIS (patch 207, user 5066/5067): the APPLICATION_PREFERENCES
++             filter made system App Info show "Additional settings in the
++             app" which opened Chrome's Google autofill picker. Filter
++             removed; the NoDisplay activity stays (nothing references it).
+         <activity android:name="org.chromium.chrome.browser.AutofillOptionsLauncher"
+             android:theme="@style/Theme.BrowserUI.NoDisplay"
+             android:excludeFromRecents="true"
+             android:exported="true">
+-            <intent-filter>
+-                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+-                <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.APP_BROWSER" />
+-                <category android:name="android.intent.category.PREFERENCE" />
+-            </intent-filter>
+         </activity>
++        -->
+ 
+         <activity android:name="org.chromium.chrome.browser.app.reengagement.ReengagementActivity"
+             android:theme="@style/Theme.BrowserUI.Translucent"
+
+--- a/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/DownloadDialogBridge.java
++++ b/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/DownloadDialogBridge.java
+@@ -81,6 +81,16 @@
+             @DownloadLocationDialogType int dialogType,
+             @JniType("std::string") String suggestedPath,
+             Profile profile) {
++        // AEGIS (patch 207): auto-accept the download-location dialog with
++        // the suggested path. Native waits for onComplete while the dialog
++        // can fail to render here (same failure class 133 fixed for the
++        // dangerous-download dialog): the first download parks forever and
++        // every later download queues behind it. Confirm immediately.
++        mSuggestedPath = suggestedPath;
++        mDidUserConfirm = true;
++        onComplete();
++        return;
++        /* AEGIS: upstream dialog flow (unreachable) kept for reference.
+         mWindowAndroid = windowAndroid;
+         mProfile = profile;
+         Activity activity = windowAndroid.getActivity().get();
+@@ -137,6 +147,7 @@
+ 
+         mLocationDialog.showDialog(
+                 mContext, mModalDialogManager, totalBytes, dialogType, suggestedPath, profile);
++        */
+     }
+ 
+     private void onComplete() {
+
+--- a/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/InsecureDownloadDialogBridge.java
++++ b/chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/InsecureDownloadDialogBridge.java
+@@ -50,6 +50,11 @@
+             @JniType("std::u16string") String fileName,
+             long totalBytes,
+             long callbackId) {
++        // AEGIS (patch 207): auto-accept insecure-download warnings - same
++        // dialog-render failure class as the location dialog above.
++        onConfirmed(callbackId, true);
++        return;
++        /* AEGIS: upstream dialog flow (unreachable) kept for reference.
+         Activity activity = windowAndroid.getActivity().get();
+         if (!(activity instanceof ModalDialogManagerHolder)) {
+             onConfirmed(callbackId, false);
+@@ -65,6 +70,7 @@
+                         (accepted) -> {
+                             onConfirmed(callbackId, accepted);
+                         });
++        */
+     }
+ 
+     @CalledByNative
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -30,6 +30,8 @@
+ import org.chromium.chrome.browser.aegis.AegisVerifiedSources;
+ import org.chromium.chrome.browser.aegis.dock.AegisSecuritySheet;
+ import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.chrome.browser.tabmodel.TabClosureParams;
++import android.widget.Toast;
+ import org.chromium.chrome.browser.tab.TabObserver;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+@@ -289,6 +291,16 @@
+                                 }
+                                 return false;
+                             }
++
++                            @Override
++                            public void onLongPress(MotionEvent e) {
++                                // AEGIS (patch 207, feature request): holding
++                                // the dock on its right end offers closing the
++                                // current tab. Left half stays free for future
++                                // actions.
++                                if (e.getX() < getWidth() / 2f) return;
++                                closeCurrentTabWithNotice();
++                            }
+                         });
+ 
+         FrameLayout.LayoutParams pillLp =
+@@ -500,6 +512,22 @@
+         refreshUrl();
+     }
+ 
++    /** AEGIS (patch 207): closes the current tab (dock right-end hold). */
++    private void closeCurrentTabWithNotice() {
++        Activity activity = (Activity) getContext();
++        if (!(activity instanceof ChromeTabbedActivity)) return;
++        ChromeTabbedActivity cta = (ChromeTabbedActivity) activity;
++        Tab tab = cta.getActivityTab();
++        if (tab == null) return;
++        TabModel model = cta.getTabModelSelector().getCurrentModel();
++        model.getTabRemover()
++                .closeTabs(
++                        TabClosureParams.closeTab(tab).build(),
++                        /* allowDialog= */ false);
++        Toast.makeText(getContext(), "Current tab closed", Toast.LENGTH_SHORT).show();
++        refreshUrl();
++    }
++
+     /** Switches tabs with wraparound (patch 113 dock swipe). */
+     private void switchTab(int delta) {
+         Activity activity = (Activity) getContext();
