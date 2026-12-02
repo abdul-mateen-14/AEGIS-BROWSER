@@ -401,6 +401,20 @@ jobs:
           grep -n -A18 "public PasswordCredential\[\] getAllCredentials" \
             chrome/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java \
             2>/dev/null | head -30
+          echo "=== [probe11] add-to-homescreen dialog layout ==="
+          grep -rn "add_to_homescreen\|AddToHomescreen" \
+            components/webapps/browser/android/java/res 2>/dev/null | head -6
+          find components/webapps -name "*.xml" -path "*layout*" 2>/dev/null | head -8
+          echo "=== [probe12] duplicate/same-name download decision code ==="
+          grep -rn -i "duplicate\|already exists\|download again" \
+            chrome/browser/download/android/java/src \
+            components/download/internal/common/android/java/src 2>/dev/null | head -14
+          grep -n "DuplicatedDownload\|kDuplicate\|OVERWRITE" \
+            components/download/internal/common/download_item_impl.cc \
+            components/download/internal/common/download_target_determiner.cc 2>/dev/null | head -10
+          echo "=== [probe13] text-selection toolbar files ==="
+          find chrome components -path "*selection*" -name "*.java" 2>/dev/null | grep -i test -v | head -8
+          find chrome components -path "*selection*" -name "*.xml" -path "*res*" 2>/dev/null | head -6
 
       - name: Build with a time budget (graceful SIGINT stop for banking)
         run: |

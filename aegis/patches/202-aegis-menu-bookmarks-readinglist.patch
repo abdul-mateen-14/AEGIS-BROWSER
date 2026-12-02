@@ -1,0 +1,62 @@
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java	2026-12-02 10:49:40.224411907 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java	2026-12-02 10:49:40.224411907 +0000
+@@ -87,6 +87,12 @@
+                 () -> fire(R.id.download_page_id));
+         addTile(grid, R.string.aegis_menu_desktop_site, R.drawable.aegis_ic_desktop,
+                 () -> fire(R.id.request_desktop_site_id));
++        // AEGIS (patch 202, r168 review): the stock page actions were missing
++        // from the sheet - routed ids verified in upstream 156 ids.xml.
++        addTile(grid, R.string.aegis_menu_bookmark_add, R.drawable.aegis_ic_bookmark,
++                () -> fire(R.id.bookmark_this_page_id));
++        addTile(grid, R.string.aegis_menu_reading_add, R.drawable.aegis_ic_reading,
++                () -> fire(R.id.add_to_reading_list_menu_id));
+         // AEGIS (patch 169, r116 review: "add more options like reload page
+         // PWA and other useful options which are still missing"): the
+         // browser's own routed ids, same as the stock menu.
+
+--- a/chrome/android/java/res/values/aegis_tokens.xml	2026-12-02 10:49:40.226411916 +0000
++++ b/chrome/android/java/res/values/aegis_tokens.xml	2026-12-02 10:49:40.226411916 +0000
+@@ -97,6 +97,9 @@
+     <string name="aegis_menu_downloads">Downloads</string>
+     <string name="aegis_menu_bookmarks">Bookmarks</string>
+     <string name="aegis_menu_reading_list">Reading list</string>
++    <!-- AEGIS (patch 202): page actions the r168 review asked for. -->
++    <string name="aegis_menu_bookmark_add">Add bookmark</string>
++    <string name="aegis_menu_reading_add">Add to reading list</string>
+     <string name="aegis_menu_desktop_site">Desktop site</string>
+     <string name="aegis_menu_settings">Settings</string>
+     <!-- AEGIS (patch 169): the actions the r116 review asked for. -->
+
+--- a/chrome/android/chrome_java_resources.gni	2026-12-02 10:49:40.227411921 +0000
++++ b/chrome/android/chrome_java_resources.gni	2026-12-02 10:49:40.227411921 +0000
+@@ -266,6 +266,8 @@
+   "java/res/drawable/aegis_ic_reload.xml",
+   "java/res/drawable/aegis_ic_share.xml",
+   "java/res/drawable/aegis_ic_verified.xml",
++  "java/res/drawable/aegis_ic_bookmark.xml",
++  "java/res/drawable/aegis_ic_reading.xml",
+   "java/res/drawable/aegis_ic_zoom.xml",
+   "java/res/drawable/adaptive_toolbar_preference_header.xml",
+   "java/res/drawable/add_link.xml",
+
+--- /dev/null
++++ b/chrome/android/java/res/drawable/aegis_ic_bookmark.xml
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (patch 202): bookmark ribbon for the add-bookmark tile. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:pathData="M6,3 H18 A1,1 0 0,1 19,4 V21 L12,16.6 L5,21 V4 A1,1 0 0,1 6,3 Z M7,5 V17.7 L12,14.6 L17,17.7 V5 Z"
++        android:fillColor="#DE101114" android:fillType="evenOdd"/>
++</vector>
+
+--- /dev/null
++++ b/chrome/android/java/res/drawable/aegis_ic_reading.xml
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (patch 202): reading-list stack glyph. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:pathData="M4,4 H13 V6 H4 Z M4,8 H16 V10 H4 Z M4,12 H16 V14 H4 Z M4,16 H12 V18 H4 Z M16.5,10.6 L18,9.1 L21.9,13 L18,16.9 L16.5,15.4 L19,13 Z"
++        android:fillColor="#DE101114"/>
++</vector>

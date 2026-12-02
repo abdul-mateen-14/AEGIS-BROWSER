@@ -1,0 +1,19 @@
+--- a/components/browser_ui/theme/android/java/res/values-night/themes.xml	2026-12-02 10:50:07.740544082 +0000
++++ b/components/browser_ui/theme/android/java/res/values-night/themes.xml	2026-12-02 10:50:07.740544082 +0000
+@@ -15,6 +15,15 @@
+         <item name="colorSurfaceContainerHigh">@color/gm3_baseline_surface_container_high_dark</item>
+         <item name="colorSurfaceContainerHighest">@color/gm3_baseline_surface_container_highest_dark</item>
+     </style>
+-    <style name="Theme.BrowserUI.DayNight.DialogWhenLarge" parent="Theme.BrowserUI.Dark.DialogWhenLarge"/>
++    <!-- AEGIS (patch 203, r168 review): the stock DialogWhenLarge wrapper is
++         a fullscreen TRANSLUCENT window - the web page behind shows through
++         and its text collides with the dialog text (shortcut form, link
++         options, download warnings). Blur is disabled at the OS level on the
++         reviewer's device, so glass blur can never apply there; an opaque
++         blackwave wrapper is the correct readable fallback. -->
++    <style name="Theme.BrowserUI.DayNight.DialogWhenLarge" parent="Theme.BrowserUI.Dark.DialogWhenLarge">
++        <item name="android:colorBackground">@color/aegis_bg</item>
++        <item name="android:windowBackground">@color/aegis_bg</item>
++    </style>
+     <style name="Theme.BrowserUI.DayNight.AlertDialog.NoActionBar" parent="Theme.BrowserUI.Dark.AlertDialog.NoActionBar"/>
+ </resources>
