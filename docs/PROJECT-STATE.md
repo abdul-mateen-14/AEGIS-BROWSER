@@ -58,6 +58,26 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 13:05Z Dec-2 — #169 GREEN confirmed by user (CRASH FIXED); the remaining "same error" = the password-store WRITE bridge, now instrumented (205 @ a112677, APK #171 queued after #170):**
+- User screenshot (5060.png): passwords page renders, list EMPTY, toast
+  "Password store unavailable - restart to finish sync". Reading the code:
+  that toast = 189's fail-soft merge path = insert/removePasswordCredential
+  THREW and the exception was SWALLOWED (catch Throwable -> flag -> generic
+  toast). KEY EVIDENCE: getAllCredentials on the SAME GEN_JNI table did NOT
+  throw (no 199 error row, list rendered) = the JNI table is fine = both
+  prior root-cause theories (stale bank table / method not present) are
+  DEAD. The store is empty because sync WRITES fail, reads work.
+- 189's "restart" fix guidance was wrong; the real exception has never been
+  observed. 205: surface it verbatim ("Store write failed: <throwable>") +
+  Log.e with stack + report null-bridge distinctly. The user's next
+  screenshot of that toast = the exact cause -> precise fix.
+- probe10 had a WRONG path (chrome/android/... instead of
+  chrome/browser/password_manager/android/...) = 3 probes returned empty.
+  Corrected + probe14 added (native bridge symbols, java Jni interface,
+  generated jni headers in out/arm64/gen).
+- #170 (46886170640, 12:56Z, head 22dee70) = wave B build (201+202+203+204
+  + probes). #171 = 205 + probe fixes; dispatch after #170 verdicts.
+
 **UPDATE 11:10Z Dec-2 — r168 review: CRASH root-caused (my 198 bug) + fixed (201 in #169); wave B shipped (202/203/204 @ 7e45387), dispatch #170 queued after #169:**
 - User shipped 3 identical crash logs: `IllegalArgumentException: Component
   class o6c does not exist` on ThreadPoolForeg, one per launch. ROOT: 198
