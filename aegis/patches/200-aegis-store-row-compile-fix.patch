@@ -1,0 +1,22 @@
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-02 03:31:30.184715659 +0000
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-02 03:31:30.184715659 +0000
+@@ -199,9 +199,16 @@
+                 // AEGIS (patch 199): show the real exception - after 30 s
+                 // this is NOT an init race, and the user report needs the
+                 // actual error text to diagnose the hard failure.
+-                addRow(list, "Password store unavailable",
+-                        storeError.toString() + " - tap to retry",
+-                        () -> { mStoreRetries = 0; reloadList(); });
++                // AEGIS (patch 200): addRow's 4th param is a String key, not
++                // a callback - the tap-to-retry goes on the returned row
++                // (#167 RED: 'String is not a functional interface').
++                Preference storeRow = addRow(list, "Password store unavailable",
++                        storeError.toString() + " - tap to retry", null);
++                storeRow.setOnPreferenceClickListener(preference -> {
++                    mStoreRetries = 0;
++                    reloadList();
++                    return true;
++                });
+             }
+             return;
+         }
