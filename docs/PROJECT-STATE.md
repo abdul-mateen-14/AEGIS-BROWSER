@@ -58,6 +58,16 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 06:00Z Dec-3 — #174 RED = 207G 删节漏网（new-file 节头 = --- /dev/null）；207H 修复；APK #175 已派：**
+- #174 与 #172 同错（Found files not listed）——但 207G 明明删了文件。
+  真因：207G 的删节脚本按 `--- a/` 匹配节头，而**新文件节头 = `--- /dev/null`
+  + `+++ b/路径`** → 两个 new-file hunk 从未删掉；gni 行又已删 =
+  文件被创建却未登记 = prepare_resources 立刻 RED。207H = 按
+  `+++ b/` 路径配对删节（244 行），链 126/129 ✓×2。
+- 教训：**改补丁结构后 grep 验证必须看 `+++ b/` 行（目标路径），不能只看节头**；
+  删节后 `grep -c '+++ b/被删路径'` = 0 才算删干净。
+- **APK #175** = 47045894797, 05:53Z @ e84e3e9。
+
 **UPDATE 05:00Z Dec-3 — #173 RED = 跨包 overlay 同配置冲突；207G 改为同包直改；APK #174 已派：**
 - #173 RED 真因：aapt2 link --auto-add-overlay 禁止从**不同的 res zip** 重定义
   同一 resource+configuration——207A 的覆写文件在 chrome_app_java_resources，
