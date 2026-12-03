@@ -228,7 +228,7 @@
  
  <selector xmlns:android="http://schemas.android.com/apk/res/android">
 -  <item android:color="?attr/colorSurface"/>
-+  <item android:color="#FFFFF6F6F7"/>
++  <item android:color="#FFF6F6F7"/>
  </selector>
 \ No newline at end of file
 
@@ -239,6 +239,6 @@
  
  <selector xmlns:android="http://schemas.android.com/apk/res/android">
 -  <item android:color="?attr/colorSurfaceContainerHigh"/>
-+  <item android:color="#FFFF1C1E22"/>
++  <item android:color="#FF1C1E22"/>
  </selector>
 \ No newline at end of file
