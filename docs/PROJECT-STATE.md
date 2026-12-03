@@ -58,6 +58,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 13:35Z Dec-3 — APK #178 GREEN；用户 r176 误报定位（测的是 #176）；r178 APK 已交付：**
+- 用户上传 5147/5149/5150 + 两段视频（13:18-13:22Z 测试）。诊断：**装的是
+  #176**（13:18Z 时 #178 还没出包）。菜单 sheet 空体 + 密码 insert
+  "Native method not found" = 都是 207J 系列修复**之前**的行为。
+- 两处修复都已在链里并进了 #178：(1) PasswordStoreBridge.insertPasswordCredential
+  走 GEN_JNI 表里已注册的 insertPasswordCredentialInProfileStoreForTesting
+  （patch 189/207，applied tree 里核实过注释与路由）；(2) 菜单 grid
+  去 1f 权重 + width=0（100-patch）。#178 = 47097242691 = success @ 79577b9。
+- **r178 APK 已取回**：download/AegisBrowser_156.0.8078.79_arm64_r178.apk
+  （338MB，zip artifact 已解包，file=Android package，4811 entries，
+  arm64 libchrome.so 在）。等待用户重测。
+- 视频里 YouTube Music / Aegis Search / 建议列表 / 搜索结果全正常。录制中
+  出现的"双重渲染/灰屏" = 屏幕录制混帧伪影（只在录制帧出现，两次录制都有
+  同样模式），非代码 bug，r178 后如仍出现再追。
+- Windows #93 = 47097247341 = in_progress。
+
 **UPDATE 11:05Z Dec-3 — #177 RED = 预检误修补丁计数；207 重建；磁贴加固；APK #178 + WIN #93 已派：**
 - #177 死于 APPLY 步骤（207 补丁 "corrupt patch at line 201"）。真因：上一轮
   fix_hunk_counts.py 首版有 bug（空行 context 误计为删除），把 207 里 8 个
