@@ -92,28 +92,6 @@
  </resources>
  
 
---- /dev/null
-+++ b/chrome/android/java/res/color/dialog_bg_color.xml
-@@ -0,0 +1,8 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<!-- AEGIS (patch 207, fixes #171 aapt2): upstream's dialog_bg_color is a
-+     ColorStateList (browser_ui_styles color/), so the opaque override must
-+     also be a ColorStateList. Opaque light card - fixes the page bleeding
-+     through stock dialogs (r170 screenshots 5063/5064). -->
-+<selector xmlns:android="http://schemas.android.com/apk/res/android">
-+  <item android:color="#FFF6F6F7"/>
-+</selector>
-
---- /dev/null
-+++ b/chrome/android/java/res/color-night/dialog_bg_color.xml
-@@ -0,0 +1,6 @@
-+<?xml version="1.0" encoding="utf-8"?>
-+<!-- AEGIS (patch 207, fixes #171 aapt2): same-type (ColorStateList)
-+     override of upstream dialog_bg_color, night variant. Opaque dark card. -->
-+<selector xmlns:android="http://schemas.android.com/apk/res/android">
-+  <item android:color="#FF1C1E22"/>
-+</selector>
-
 --- a/chrome/android/java/AndroidManifest.xml
 +++ b/chrome/android/java/AndroidManifest.xml
 @@ -555,17 +555,16 @@
