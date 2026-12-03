@@ -242,3 +242,20 @@
      /** Switches tabs with wraparound (patch 113 dock swipe). */
      private void switchTab(int delta) {
          Activity activity = (Activity) getContext();
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -18,12 +18,14 @@
+   "java/res/anim/slide_in_up.xml",
+   "java/res/anim/view_flipper_fade_in.xml",
+   "java/res/anim/view_flipper_fade_out.xml",
++  "java/res/color-night/dialog_bg_color.xml",
+   "java/res/color-night/distilled_page_pref_background_color.xml",
+   "java/res/color-night/tab_strip_ntb_bg_tint_list.xml",
+   "java/res/color-night/widget_bg.xml",
+   "java/res/color-night/widget_button_bg.xml",
+   "java/res/color-night/widget_searchbox_bg.xml",
+   "java/res/color-night/xr_toolbar_bg.xml",
++  "java/res/color/dialog_bg_color.xml",
+   "java/res/color/distilled_page_pref_background_color.xml",
+   "java/res/color/reader_mode_prefs_font_style_button_background_color.xml",
+   "java/res/color/reader_mode_prefs_font_style_button_text_color.xml",
