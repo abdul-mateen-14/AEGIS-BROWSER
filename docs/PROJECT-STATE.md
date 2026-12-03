@@ -58,6 +58,25 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 10:25Z Dec-3 — r176 用户反馈三项：207J 已推；APK #177 + WIN #92 已派：**
+- 截图复盘（5113/5114/5115）：(1) 207E dock 长按在滑动中误触发、连关多个 tab
+  → 207J 改为**右缘 56dp 长按只亮出 "Close tab" 胶囊按钮**（dock 内、上浮），
+  点按才关，且只关**当前** tab（TabClosureParams.closeTab，不再是 closeAllTabs）；
+  短按/左半滑动不受影响。(2) 菜单 sheet 磁贴日间不可见（r163 回归）：
+  图标 tint 用了 dock 用的浅色 aegis_glass_icon、文字用弱 secondary →
+  100 号补丁 addTile 改 setColorFilter(aegis_text_primary) + 文字 primary。
+  夜间模式不受影响（primary 本就随主题）。(3) 本地保存密码也报
+  "Store write failed: insert: RuntimeException: Native method not found"
+  = 又是 GEN_JNI 陈表（189 同类）：207J 在 PasswordStoreBridge.java 加 body-touch
+  注释强制 JNI 注册表重生成。
+- 过程坑：链预检曾 109/129 — 两因：(a) 我的 100/207 补丁手插行未同步 @@ 计数
+  （写了个 fix_hunk_counts.py 修，但首版把空行 context 误计为删除，反而弄坏一片
+  → git checkout 全量回滚后只在 100/207 上重跑）；(b) 106/128/190 = 纯 binary
+  logo hunks，gitiles 文本缓存还原不了 PNG，预检永远 false-FAIL → 加入 skip 列表
+  （CI 对真实源树无碍）。修完 **129/129 GREEN**。1f2abaf 已推。
+- **APK #177** = 47085524381, 10:16Z @ 1f2abaf；**WIN #92** = 47085529318
+  （GitHub-hosted runner 在线）。~+2.5h 后跑 verdict。
+
 **UPDATE 07:15Z Dec-3 — #175 RED = 双写 alpha 的 9 位非法 ARGB；207I 修复；APK #176 已派：**
 - #175 RED 真因（终于不是结构问题）：aapt2 `'#FFFFF6F6F7' is incompatible with
   attribute color` = 我把常量 `FFF6F6F7`（自带 alpha）再拼上 `#FF` = 9 位十六进制
