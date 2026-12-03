@@ -58,6 +58,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 05:00Z Dec-3 — #173 RED = 跨包 overlay 同配置冲突；207G 改为同包直改；APK #174 已派：**
+- #173 RED 真因：aapt2 link --auto-add-overlay 禁止从**不同的 res zip** 重定义
+  同一 resource+configuration——207A 的覆写文件在 chrome_app_java_resources，
+  而上游 CGL 在 browser_ui_styles 的 zip（error: resource 'color/dialog_bg_color'
+  has a conflicting value for configuration）。207F 的 gni 登记 = 解了 prepare_resources
+  的检查（该错误消失）= 暴露出更深层规则。
+- **207G**：删掉 207A 覆写文件 + 207F 登记，改为直接改
+  components/browser_ui/styles/android/java/res/{color,color-night}/dialog_bg_color.xml：
+  ?attr/colorSurface → #FFF6F6F7，?attr/colorSurfaceContainerHigh → #FF1C1E22。
+  同包编辑 = 无跨包冲突。教训链：**覆写第三方 target 的资源 = 必须同包直改**；
+  先看资源类型（CGL/values），再看资源属于哪个 BUILD.gn target 的 zip。
+- **APK #174** = 47038873623, 04:56Z @ b7fd396。
+
 **UPDATE 04:00Z Dec-3 — #172 RED = 207 新 res 文件没登记 BUILD.gn；207F 修复已推；APK #173 已派：**
 - #172 RED 真因：prepare_resources.py 严格检查——res 目录里每个文件都必须在
   目标 sources 里。207A 新建的 color/ + color-night/ selector 文件 =
