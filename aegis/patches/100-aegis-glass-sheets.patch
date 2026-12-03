@@ -181,7 +181,7 @@
 
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,160 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -312,8 +312,9 @@
 +        tile.addView(label, labelLp);
 +
 +        GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
-+                GridLayout.spec(GridLayout.UNDEFINED, 1f),
-+                GridLayout.spec(GridLayout.UNDEFINED, 1f));
++                GridLayout.spec(GridLayout.UNDEFINED),
++                GridLayout.spec(GridLayout.UNDEFINED));
++        glp.width = 0;
 +        tile.setLayoutParams(glp);
 +        grid.addView(tile);
 +    }

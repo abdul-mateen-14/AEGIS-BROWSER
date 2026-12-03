@@ -40,7 +40,7 @@
  
    if (watch_time_reporter_) {
      watch_time_reporter_->OnHidden();
-@@ -3821,17 +3820,21 @@
+@@ -3821,16 +3820,20 @@
      return false;
    }
  
@@ -69,7 +69,7 @@
 
 --- a/chrome/android/java/res/values/aegis_tokens.xml
 +++ b/chrome/android/java/res/values/aegis_tokens.xml
-@@ -127,9 +127,5 @@
+@@ -127,8 +127,4 @@
      <string name="aegis_dock_suggestions">Suggestions</string>
      <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
      <color name="aegis_dialog_card">#FFF6F6F7</color>
@@ -81,7 +81,7 @@
 
 --- a/chrome/android/java/res/values-night/aegis_tokens.xml
 +++ b/chrome/android/java/res/values-night/aegis_tokens.xml
-@@ -35,10 +35,6 @@
+@@ -35,9 +35,5 @@
      <color name="aegis_glass_icon_pressed">#40FFFFFF</color>
      <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
      <color name="aegis_dialog_card">#FF1C1E22</color>
@@ -94,7 +94,7 @@
 
 --- a/chrome/android/java/AndroidManifest.xml
 +++ b/chrome/android/java/AndroidManifest.xml
-@@ -555,18 +555,17 @@
+@@ -555,17 +555,16 @@
              </intent-filter>
          </activity>
  
@@ -137,7 +137,7 @@
          mWindowAndroid = windowAndroid;
          mProfile = profile;
          Activity activity = windowAndroid.getActivity().get();
-@@ -137,7 +147,8 @@
+@@ -137,6 +147,7 @@
  
          mLocationDialog.showDialog(
                  mContext, mModalDialogManager, totalBytes, dialogType, suggestedPath, profile);
@@ -160,7 +160,7 @@
          Activity activity = windowAndroid.getActivity().get();
          if (!(activity instanceof ModalDialogManagerHolder)) {
              onConfirmed(callbackId, false);
-@@ -65,7 +70,8 @@
+@@ -65,6 +70,7 @@
                          (accepted) -> {
                              onConfirmed(callbackId, accepted);
                          });
@@ -198,7 +198,7 @@
                          });
  
          FrameLayout.LayoutParams pillLp =
-@@ -500,7 +512,61 @@
+@@ -500,6 +512,60 @@
          refreshUrl();
      }
  
@@ -281,7 +281,6 @@
 +  <item android:color="#FF1C1E22"/>
  </selector>
 \ No newline at end of file
-
 diff --git a/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java b/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
 --- a/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
 +++ b/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
