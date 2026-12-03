@@ -40,7 +40,7 @@
  
    if (watch_time_reporter_) {
      watch_time_reporter_->OnHidden();
-@@ -3821,16 +3820,20 @@
+@@ -3821,17 +3820,21 @@
      return false;
    }
  
@@ -69,7 +69,7 @@
 
 --- a/chrome/android/java/res/values/aegis_tokens.xml
 +++ b/chrome/android/java/res/values/aegis_tokens.xml
-@@ -127,8 +127,4 @@
+@@ -127,9 +127,5 @@
      <string name="aegis_dock_suggestions">Suggestions</string>
      <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
      <color name="aegis_dialog_card">#FFF6F6F7</color>
@@ -81,7 +81,7 @@
 
 --- a/chrome/android/java/res/values-night/aegis_tokens.xml
 +++ b/chrome/android/java/res/values-night/aegis_tokens.xml
-@@ -35,9 +35,5 @@
+@@ -35,10 +35,6 @@
      <color name="aegis_glass_icon_pressed">#40FFFFFF</color>
      <!-- AEGIS (patch 206): opaque stock dialog card, both modes. -->
      <color name="aegis_dialog_card">#FF1C1E22</color>
@@ -94,7 +94,7 @@
 
 --- a/chrome/android/java/AndroidManifest.xml
 +++ b/chrome/android/java/AndroidManifest.xml
-@@ -555,17 +555,16 @@
+@@ -555,18 +555,17 @@
              </intent-filter>
          </activity>
  
@@ -137,7 +137,7 @@
          mWindowAndroid = windowAndroid;
          mProfile = profile;
          Activity activity = windowAndroid.getActivity().get();
-@@ -137,6 +147,7 @@
+@@ -137,7 +147,8 @@
  
          mLocationDialog.showDialog(
                  mContext, mModalDialogManager, totalBytes, dialogType, suggestedPath, profile);
@@ -160,7 +160,7 @@
          Activity activity = windowAndroid.getActivity().get();
          if (!(activity instanceof ModalDialogManagerHolder)) {
              onConfirmed(callbackId, false);
-@@ -65,6 +70,7 @@
+@@ -65,7 +70,8 @@
                          (accepted) -> {
                              onConfirmed(callbackId, accepted);
                          });
@@ -180,24 +180,25 @@
  import org.chromium.chrome.browser.tab.TabObserver;
  import org.chromium.chrome.browser.tabmodel.TabModel;
  import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-@@ -289,6 +291,16 @@
+@@ -289,6 +291,17 @@
                                  }
                                  return false;
                              }
 +
 +                            @Override
 +                            public void onLongPress(MotionEvent e) {
-+                                // AEGIS (patch 207, feature request): holding
-+                                // the dock on its right end offers closing the
-+                                // current tab. Left half stays free for future
-+                                // actions.
-+                                if (e.getX() < getWidth() / 2f) return;
-+                                closeCurrentTabWithNotice();
++                                // AEGIS (patch 207J, r176 review): the direct
++                                // close fired mid-swipe (113 gesture shares the
++                                // touch stream) and chain-closed tabs. Holding
++                                // only the right EDGE now arms a 'Close tab'
++                                // pill; the tab closes on an explicit tap.
++                                if (e.getX() < getWidth() - EDGE_DP_PX) return;
++                                showCloseTabPill();
 +                            }
                          });
  
          FrameLayout.LayoutParams pillLp =
-@@ -500,6 +512,22 @@
+@@ -500,7 +512,61 @@
          refreshUrl();
      }
  
@@ -214,7 +215,45 @@
 +                        TabClosureParams.closeTab(tab).build(),
 +                        /* allowDialog= */ false);
 +        Toast.makeText(getContext(), "Current tab closed", Toast.LENGTH_SHORT).show();
++        hideCloseTabPill();
 +        refreshUrl();
++    }
++
++    /** AEGIS (patch 207J): right-edge hold arms a floating Close-tab pill. */
++    private static final int EDGE_DP_PX = 56;
++    private android.widget.TextView mCloseTabPill;
++
++    private void showCloseTabPill() {
++        if (mCloseTabPill != null) return;
++        int dp = (int) getResources().getDisplayMetrics().density;
++        android.widget.TextView pill = new android.widget.TextView(getContext());
++        pill.setText("Close tab");
++        pill.setAllCaps(true);
++        pill.setTextSize(12);
++        pill.setTextColor(0xFFF4F4F5);
++        pill.setPadding(16 * dp, 9 * dp, 16 * dp, 9 * dp);
++        android.graphics.drawable.GradientDrawable bg =
++                new android.graphics.drawable.GradientDrawable();
++        bg.setColor(0xEE1C1E22);
++        bg.setCornerRadius(18 * dp);
++        pill.setBackground(bg);
++        pill.setElevation(6 * dp);
++        pill.setOnClickListener(
++                v -> closeCurrentTabWithNotice());
++        addView(
++                pill,
++                new FrameLayout.LayoutParams(
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        android.view.Gravity.END));
++        pill.setTranslationY(-(getHeight() + 12 * dp));
++        mCloseTabPill = pill;
++    }
++
++    private void hideCloseTabPill() {
++        if (mCloseTabPill == null) return;
++        removeView(mCloseTabPill);
++        mCloseTabPill = null;
 +    }
 +
      /** Switches tabs with wraparound (patch 113 dock swipe). */
@@ -242,3 +281,14 @@
 +  <item android:color="#FF1C1E22"/>
  </selector>
 \ No newline at end of file
+
+diff --git a/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java b/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
+--- a/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
++++ b/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
+@@ -4,3 +4,6 @@
+ 
+ package org.chromium.chrome.browser.password_manager;
++// AEGIS (patch 207J): file body touch to force JNI registration regeneration
++// (r176: stale GEN_JNI table missed the insert/remove natives -> "Store
++// write failed"). Bumping the file re-runs the annotation processor.
+ 
