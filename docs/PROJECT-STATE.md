@@ -58,6 +58,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 04:00Z Dec-3 — #172 RED = 207 新 res 文件没登记 BUILD.gn；207F 修复已推；APK #173 已派：**
+- #172 RED 真因：prepare_resources.py 严格检查——res 目录里每个文件都必须在
+  目标 sources 里。207A 新建的 color/ + color-night/ selector 文件 =
+  未在 chrome/android/chrome_java_resources.gni 登记
+  （Error: Found files not listed in the sources list）。113 有先例
+  （aegis_ic_collapse.xml 也是登记过的）——教训：**新建 res 文件必须同步登记 gni**。
+- 过程教训：本地 download/aegis-repo 被沙箱回滚到旧快照（4cafe3b，55 补丁），
+  preflight 只跑了 54 个 → 发现后 git reset --hard origin/main 恢复。
+  207F 的 hunk 最初用上游原版做基线 diff 出 93 行（含 113 的旧改动）→
+  改用 post-chain 基线重建 = 17 行。
+- Windows **#91 GREEN 入账** ✓（644fd49，首个 Windows 构建成功）。
+- **APK #173** = 47031464690, 03:56Z @ 975aeb9（207 全套 + 207F）。
+
 **UPDATE 17:00Z Dec-2 — r171 RED (my 206 aapt2 bug) root-caused; 207 five-part wave pushed (644fd49); APK #172 + Windows #91 dispatched:**
 - #171 RED: 206 overrode dialog_bg_color (a ColorStateList, browser_ui_styles
   color/) with a flat <color> -> aapt2 type conflict. 207A = same-type
