@@ -58,6 +58,15 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 07:15Z Dec-3 — #175 RED = 双写 alpha 的 9 位非法 ARGB；207I 修复；APK #176 已派：**
+- #175 RED 真因（终于不是结构问题）：aapt2 `'#FFFFF6F6F7' is incompatible with
+  attribute color` = 我把常量 `FFF6F6F7`（自带 alpha）再拼上 `#FF` = 9 位十六进制
+  = 非法 ARGB。两个 browser_ui 直改 hunk 同错。207I = 改用 `#FFF6F6F7` /
+  `#FF1C1E22`（8 位）。链 126/129 ✓。
+- 过程：沙箱回收再次把本地 download/aegis-repo 回滚到 4cafe3b →
+  fetch + reset --hard origin/main（e7f5773）恢复。
+- **APK #176** = 47055701295, 07:09Z @ bcc066d。
+
 **UPDATE 06:00Z Dec-3 — #174 RED = 207G 删节漏网（new-file 节头 = --- /dev/null）；207H 修复；APK #175 已派：**
 - #174 与 #172 同错（Found files not listed）——但 207G 明明删了文件。
   真因：207G 的删节脚本按 `--- a/` 匹配节头，而**新文件节头 = `--- /dev/null`
