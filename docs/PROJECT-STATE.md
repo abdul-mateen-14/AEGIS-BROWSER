@@ -58,6 +58,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 11:05Z Dec-3 — #177 RED = 预检误修补丁计数；207 重建；磁贴加固；APK #178 + WIN #93 已派：**
+- #177 死于 APPLY 步骤（207 补丁 "corrupt patch at line 201"）。真因：上一轮
+  fix_hunk_counts.py 首版有 bug（空行 context 误计为删除），把 207 里 8 个
+  **CI 已验证过**的 hunk 头也改了 → 预检的 patch --fuzz 兜底掩盖了计数错，
+  而 APK 工作流只有 --3way + 严格 git apply 两步（无 fuzz 兜底，fuzz 版只在
+  Windows 工作流里）→ 本地 GREEN、CI RED。
+- 修复：(1) 207 从 bcc066d（207I，CI-GREEN）整体重建，只重放 207J 三处
+  手改：长按块新侧 +1 行（头 -289,6 +291,17）、尾部胶囊块 +38 行
+  （头 -500,6 +512,60）、JNI touch（-4,3 +4,6），全部手验。(2) 预检改为
+  CI 精确复刻：--3way（stderr 抑制）→ 严格 git apply，删掉 patch --fuzz
+  兜底；106/128/190 仍 skip（纯 binary PNG hunks）。**129/129 严格 GREEN。**
+  教训：修计数器的工具必须先在 CI-GREEN 补丁上验证 diff 为零；预检兜底
+  步骤一旦比 CI 宽松 = 假绿。
+- 磁贴问题（用户：明暗两套主题都"不可用"）：已确认 8 个 aegis_menu_* 字符串
+  资源齐全、aegis_ic_* 图标日/夜色值都可见、fire()→CTA.onMenuOrKeyboardAction
+  （boolean, 4 参）存在。本轮加固 = 去掉 GridLayout spec 上的 1f 权重
+  （UNDEFINED+weight 在 wrap-content 容器里的零尺寸陷阱）+ glp.width=0
+  等宽列 + 保留 primary 着色（100 头 -0,0 +1,160）。若 #178 后磁贴仍异常，
+  需要用户补明/暗两张菜单截图定位（截图 5113-5115 已随沙箱回收丢失，
+  无法重读）。
+- **APK #178** = 47097242691, 11:00Z @ 79577b9；**WIN #93** = 47097247341。
+
 **UPDATE 10:25Z Dec-3 — r176 用户反馈三项：207J 已推；APK #177 + WIN #92 已派：**
 - 截图复盘（5113/5114/5115）：(1) 207E dock 长按在滑动中误触发、连关多个 tab
   → 207J 改为**右缘 56dp 长按只亮出 "Close tab" 胶囊按钮**（dock 内、上浮），
