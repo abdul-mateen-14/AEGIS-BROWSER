@@ -1,0 +1,811 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -775,44 +775,56 @@
+     private boolean mHorizontalSwipe;
+ 
+     @Override
+-    public boolean dispatchTouchEvent(MotionEvent event) {
+-        switch (event.getActionMasked()) {
+-            case MotionEvent.ACTION_DOWN:
+-                mTouchDownX = event.getX();
+-                mTouchDownY = event.getY();
+-                mSwipeDecided = false;
+-                mHorizontalSwipe = false;
+-                break;
+-            case MotionEvent.ACTION_MOVE:
+-                if (!mSwipeDecided) {
+-                    float dx = event.getX() - mTouchDownX;
+-                    float dy = event.getY() - mTouchDownY;
+-                    int slop =
+-                            android.view.ViewConfiguration.get(getContext())
+-                                    .getScaledTouchSlop();
+-                    if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
+-                        mSwipeDecided = true;
+-                        mHorizontalSwipe = true;
+-                        mPill.setPressed(false);
+-                    } else if (Math.abs(dy) > slop) {
+-                        mSwipeDecided = true;
+-                    }
+-                }
+-                if (mHorizontalSwipe) return true;
+-                break;
+-            case MotionEvent.ACTION_UP:
+-                if (mHorizontalSwipe) {
+-                    float dx = event.getX() - mTouchDownX;
+-                    if (Math.abs(dx) > 40) switchTab(dx > 0 ? -1 : 1);
+-                    return true;
+-                }
+-                break;
+-            default:
+-                break;
+-        }
+-        mDockGestures.onTouchEvent(event);
+-        return super.dispatchTouchEvent(event);
+-    }
++    public boolean dispatchTouchEvent(MotionEvent event) {
++        // AEGIS (patch 208, r182 review): the GestureDetector must see
++        // EVERY event. The old flow starved it during horizontal
++        // swipes (early return), so its pending long-press never got
++        // cancelled and any swipe slower than the 500 ms hold fired
++        // the tab manager mid-drag - switching tabs AND opening the
++        // sheet. Feeding first lets the hold cancel on drift.
++        mDockGestures.onTouchEvent(event);
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                mTouchDownX = event.getX();
++                mTouchDownY = event.getY();
++                mSwipeDecided = false;
++                mHorizontalSwipe = false;
++                break;
++            case MotionEvent.ACTION_MOVE:
++                if (!mSwipeDecided) {
++                    float dx = event.getX() - mTouchDownX;
++                    float dy = event.getY() - mTouchDownY;
++                    int slop =
++                            android.view.ViewConfiguration.get(getContext())
++                                    .getScaledTouchSlop();
++                    if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
++                        mSwipeDecided = true;
++                        mHorizontalSwipe = true;
++                        mPill.setPressed(false);
++                    } else if (Math.abs(dy) > slop) {
++                        mSwipeDecided = true;
++                    }
++                }
++                // Keep consuming the drag so dock buttons never see it,
++                // but AFTER the detector above (hold cancels).
++                if (mHorizontalSwipe) return true;
++                break;
++            case MotionEvent.ACTION_UP:
++                if (mHorizontalSwipe) {
++                    float dx = event.getX() - mTouchDownX;
++                    if (Math.abs(dx) > 40) switchTab(dx > 0 ? -1 : 1);
++                    return true;
++                }
++                break;
++            case MotionEvent.ACTION_CANCEL:
++                mHorizontalSwipe = false;
++                mSwipeDecided = false;
++                break;
++            default:
++                break;
++        }
++        return super.dispatchTouchEvent(event);
++    }
+ 
+     @Override
+     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+@@ -277,29 +277,43 @@
+                                     openTabGrid(); // swipe up opens the tab grid
+                                     return true;
+                                 }
+-                                if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 40
+-                                        && Math.abs(vx) > 500) {
+-                                    switchTab(dx > 0 ? -1 : 1); // right = previous, left = next
+-                                    return true;
+-                                }
+-                                return false;
+-                            }
+-
+-                            @Override
+-                            public void onLongPress(MotionEvent e) {
+-                                // AEGIS (patch 207J2, r178 review): the 56px
+-                                // edge zone was a sliver (real-hold misses it)
+-                                // and the 131 pill long-click raced this path.
+-                                // The hold now splits the dock: right half
+-                                // arms the 'Close tab' pill, left half keeps
+-                                // the tab-manager sheet from 131.
+-                                if (e.getX() >= getWidth() / 2f) {
+-                                    showCloseTabPill();
+-                                } else {
+-                                    openTabGrid();
+-                                }
+-                            }
+-                        });
++                                // AEGIS (patch 208): horizontal tab
++                                // switching is decided ONCE, on
++                                // release, by the displacement path in
++                                // dispatchTouchEvent - a fling here
++                                // would switch twice.
++                                return false;
++                            }
++
++                            @Override
++                            public void onLongPress(MotionEvent e) {
++                                // AEGIS (patch 208): a hold that starts
++                                // on the URL pill belongs to the site
++                                // security sheet (patch 168); the
++                                // container hold split must not also
++                                // fire there (double sheet race).
++                                android.graphics.Rect pillR =
++                                        new android.graphics.Rect();
++                                android.graphics.Rect bandR =
++                                        new android.graphics.Rect();
++                                mUrlPill.getHitRect(pillR);
++                                mPill.getHitRect(bandR);
++                                pillR.offset(bandR.left, bandR.top);
++                                if (pillR.contains(
++                                        (int) e.getX(), (int) e.getY())) {
++                                    return;
++                                }
++                                // AEGIS (patch 207J2, r178 review): the
++                                // hold splits the dock: right half arms
++                                // the 'Close tab' pill, left half
++                                // keeps the tab-manager sheet from 131.
++                                if (e.getX() >= getWidth() / 2f) {
++                                    showCloseTabPill();
++                                } else {
++                                    openTabGrid();
++                                }
++                            }
++                        });
+ 
+         FrameLayout.LayoutParams pillLp =
+                 new FrameLayout.LayoutParams(
+@@ -531,31 +531,41 @@
+     private static final int EDGE_DP_PX = 56;
+     private android.widget.TextView mCloseTabPill;
+ 
+-    private void showCloseTabPill() {
+-        if (mCloseTabPill != null) return;
+-        int dp = (int) getResources().getDisplayMetrics().density;
+-        android.widget.TextView pill = new android.widget.TextView(getContext());
+-        pill.setText("Close tab");
+-        pill.setAllCaps(true);
+-        pill.setTextSize(12);
+-        pill.setTextColor(0xFFF4F4F5);
+-        pill.setPadding(16 * dp, 9 * dp, 16 * dp, 9 * dp);
+-        android.graphics.drawable.GradientDrawable bg =
+-                new android.graphics.drawable.GradientDrawable();
+-        bg.setColor(0xEE1C1E22);
+-        bg.setCornerRadius(18 * dp);
+-        pill.setBackground(bg);
+-        pill.setElevation(6 * dp);
+-        pill.setOnClickListener(
+-                v -> closeCurrentTabWithNotice());
+-        addView(
+-                pill,
+-                new FrameLayout.LayoutParams(
+-                        FrameLayout.LayoutParams.WRAP_CONTENT,
+-                        FrameLayout.LayoutParams.WRAP_CONTENT,
+-                        android.view.Gravity.END));
+-        pill.setTranslationY(-(getHeight() + 12 * dp));
+-        mCloseTabPill = pill;
++    private void showCloseTabPill() {
++        if (mCloseTabPill != null) return;
++        int dp = (int) getResources().getDisplayMetrics().density;
++        android.widget.TextView pill = new android.widget.TextView(getContext());
++        pill.setText("Close tab");
++        pill.setAllCaps(true);
++        pill.setTextSize(12);
++        pill.setTextColor(0xFFF4F4F5);
++        pill.setPadding(16 * dp, 9 * dp, 16 * dp, 9 * dp);
++        android.graphics.drawable.GradientDrawable bg =
++                new android.graphics.drawable.GradientDrawable();
++        bg.setColor(0xEE1C1E22);
++        bg.setCornerRadius(18 * dp);
++        pill.setBackground(bg);
++        pill.setElevation(6 * dp);
++        pill.setOnClickListener(
++                v -> closeCurrentTabWithNotice());
++        // AEGIS (patch 208, r182 review): the pill floats ABOVE the
++        // dock band via a negative translation - Android clips every
++        // child to its own bounds by default, so the pill was drawn
++        // into nothing and the right-half hold looked dead. Un-clip
++        // this view AND its parent.
++        setClipChildren(false);
++        setClipToPadding(false);
++        if (getParent() instanceof android.view.ViewGroup) {
++            ((android.view.ViewGroup) getParent()).setClipChildren(false);
++        }
++        addView(
++                pill,
++                new FrameLayout.LayoutParams(
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        android.view.Gravity.END));
++        pill.setTranslationY(-(getHeight() + 12 * dp));
++        mCloseTabPill = pill;
+     }
+ 
+     private void hideCloseTabPill() {
+@@ -618,33 +618,33 @@
+         // on url in dock ... so users know when filling a form etc that
+         // site is real"): the tick rides inside the pill for verified
+         // sources; a lookalike raises a one-time phishing warning.
+-        String host = null;
+-        boolean privateModel = false;
+-        if (tab != null && tab.getUrl() != null
+-                && !UrlUtilities.isNtpUrl(tab.getUrl())) {
+-            host = tab.getUrl().getHost();
+-            privateModel = tab.isIncognito();
+-        }
+-        int verified = AegisVerifiedSources.status(getContext(), host);
+-        boolean tick = host != null && !privateModel
+-                && verified == AegisVerifiedSources.VERIFIED;
+-        if (tick) {
+-            android.graphics.drawable.Drawable mark =
+-                    getContext().getDrawable(R.drawable.aegis_ic_verified);
+-            if (mark != null) {
+-                int t = (int) (13 * getResources().getDisplayMetrics().density);
+-                mark.setBounds(0, 0, t, t);
+-                mUrlPill.setCompoundDrawablesRelative(mark, null, null, null);
+-            }
+-        } else {
+-            mUrlPill.setCompoundDrawablesRelative(null, null, null, null);
+-        }
+-        if (host != null && !privateModel
+-                && verified == AegisVerifiedSources.LOOKALIKE
+-                && !mWarnedLookalikes.contains(host)) {
+-            mWarnedLookalikes.add(host);
+-            showLookalikeWarning(host);
+-        }
++        String host = null;
++        if (tab != null && tab.getUrl() != null
++                && !UrlUtilities.isNtpUrl(tab.getUrl())) {
++            host = tab.getUrl().getHost();
++        }
++        int verified = AegisVerifiedSources.status(getContext(), host);
++        // AEGIS (patch 208, r183): the tick must show in private tabs
++        // too - verification is a property of the domain, not of the
++        // profile. Same for the lookalike warning below.
++        boolean tick =
++                host != null && verified == AegisVerifiedSources.VERIFIED;
++        if (tick) {
++            android.graphics.drawable.Drawable mark =
++                    getContext().getDrawable(R.drawable.aegis_ic_verified);
++            if (mark != null) {
++                int t = (int) (13 * getResources().getDisplayMetrics().density);
++                mark.setBounds(0, 0, t, t);
++                mUrlPill.setCompoundDrawablesRelative(mark, null, null, null);
++            }
++        } else {
++            mUrlPill.setCompoundDrawablesRelative(null, null, null, null);
++        }
++        if (host != null && verified == AegisVerifiedSources.LOOKALIKE
++                && !mWarnedLookalikes.contains(host)) {
++            mWarnedLookalikes.add(host);
++            showLookalikeWarning(host);
++        }
+         // APK review 2026-11-15: the 1 Hz fallback poll never re-armed
+         // itself (it fired exactly once after attach), so tab switches left
+         // the URL pill showing the previous page. Re-arm after every run;
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+@@ -164,13 +164,30 @@
+                 if (tab != null) list.addView(tabCard(tab, true));
+             }
+         }
+-        scroll.addView(list);
+-        mPanel.addView(
+-                scroll,
+-                new LinearLayout.LayoutParams(
+-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+-
+-        mPanel.addView(footerRow());
++        scroll.addView(list);
++        mPanel.addView(
++                scroll,
++                new LinearLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.WRAP_CONTENT));
++        // AEGIS (patch 208, r183): wrap-content let the list grow past
++        // the screen with many tabs, pushing the New tab / New private
++        // tab footer off - clamp the scroll so the footer stays pinned.
++        scroll.addOnLayoutChangeListener(
++                (v, l, t, r, b, ol, ot, orr, ob) -> {
++                    int max =
++                            (int) (scroll.getRootView().getHeight() * 0.62);
++                    if (scroll.getHeight() > max) {
++                        LinearLayout.LayoutParams lp =
++                                (LinearLayout.LayoutParams)
++                                        scroll.getLayoutParams();
++                        if (lp.height != max) {
++                            lp.height = max;
++                            scroll.setLayoutParams(lp);
++                        }
++                    }
++                });
++        mPanel.addView(footerRow());
+     }
+ 
+     /** A tab list snapshot for a close-all action. */
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+@@ -204,12 +204,41 @@
+         // success dismisses, failure re-enables and shows a Toast.
+         dialog.setButton(AlertDialog.BUTTON_POSITIVE, "Sign in",
+                 (DialogInterface.OnClickListener) null);
+-        dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Create account",
+-                (DialogInterface.OnClickListener) null);
+-        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+-            @Override
+-            public void onShow(DialogInterface d) {
+-                bindSignInButtons(dialog, emailField, passphraseField);
++        dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Create account",
++                (DialogInterface.OnClickListener) null);
++        // AEGIS (patch 208): a signed-in user can pull/push bookmarks
++        // and the reading list on demand from the same dialog.
++        dialog.setButton(AlertDialog.BUTTON_NEGATIVE,
++                "Sync bookmarks & reading list",
++                (DialogInterface.OnClickListener) null);
++        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
++            @Override
++            public void onShow(DialogInterface d) {
++                bindSignInButtons(dialog, emailField, passphraseField);
++                Button syncNow = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
++                if (syncNow != null) {
++                    AegisGlassUi.styleAction(syncNow, dialog.getContext(), false);
++                    syncNow.setEnabled(
++                            AegisIdManager.getInstance(
++                                    dialog.getContext()).isSignedIn());
++                    syncNow.setOnClickListener(new View.OnClickListener() {
++                        @Override
++                        public void onClick(View v) {
++                            syncNow.setEnabled(false);
++                            AegisBookmarksSync.run(
++                                    dialog.getContext(),
++                                    (ok, summary) -> {
++                                        android.widget.Toast.makeText(
++                                                dialog.getContext(), summary,
++                                                android.widget.Toast.LENGTH_LONG)
++                                                .show();
++                                        dialog.getButton(
++                                                AlertDialog.BUTTON_NEGATIVE)
++                                                .setEnabled(true);
++                                    });
++                        }
++                    });
++                }
+             }
+         });
+         dialog.show();
+
+diff --git a/chrome/android/java/res/drawable/chrome_logo_on_circular_background.xml b/chrome/android/java/res/drawable/chrome_logo_on_circular_background.xml
+--- a/chrome/android/java/res/drawable/chrome_logo_on_circular_background.xml
++++ b/chrome/android/java/res/drawable/chrome_logo_on_circular_background.xml
+@@ -1,81 +1,19 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<!--
+-Copyright 2024 The Chromium Authors
+-Use of this source code is governed by a BSD-style license that can be
+-found in the LICENSE file.
+--->
+-
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+-    android:viewportWidth="31"
+-    android:viewportHeight="31"
+-    android:width="31dp"
+-    android:height="31dp">
+-    <path
+-        android:pathData="M26.0001 15.1429C26.0001 20.7446 21.459 25.2857 15.8572 25.2857C10.2555 25.2857 5.71436 20.7446 5.71436 15.1429C5.71436 9.54111 10.2555 5 15.8572 5C21.459 5 26.0001 9.54111 26.0001 15.1429Z"
+-        android:fillColor="@android:color/white" />
+-    <group>
+-        <path
+-            android:pathData="M15.9683 19.2531C18.1774 19.2531 19.9683 17.4622 19.9683 15.2531C19.9683 13.0439 18.1774 11.2531 15.9683 11.2531C13.7591 11.2531 11.9683 13.0439 11.9683 15.2531C11.9683 17.4622 13.7591 19.2531 15.9683 19.2531Z"
+-            android:fillColor="@android:color/white" />
+-        <path
+-            android:pathData="M12.5044 17.2539L9.04085 11.2549C8.33856 12.4709 7.9688 13.8504 7.96875 15.2546C7.9687 16.6588 8.33836 18.0383 9.04057 19.2544C9.74278 20.4705 10.7528 21.4802 11.969 22.1821C13.1852 22.884 14.5648 23.2533 15.9691 23.253L19.4326 17.2539V17.2529C19.0818 17.8612 18.577 18.3665 17.9689 18.7178C17.3609 19.0691 16.671 19.2541 15.9688 19.2542C15.2666 19.2543 14.5767 19.0695 13.9685 18.7184C13.3604 18.3672 12.8554 17.8622 12.5044 17.2539Z">
+-            <aapt:attr
+-                name="android:fillColor">
+-                <gradient
+-                    android:startX="16.8345"
+-                    android:startY="22.7533"
+-                    android:endX="9.9071"
+-                    android:endY="10.7548"
+-                    android:tileMode="clamp">
+-                    <item
+-                        android:color="#1E8E3E"
+-                        android:offset="0" />
+-                    <item
+-                        android:color="#34A853"
+-                        android:offset="1" />
+-                </gradient>
+-            </aapt:attr>
+-        </path>
+-        <path
+-            android:pathData="M19.4323 17.2538L15.9687 23.2528C17.373 23.253 18.7525 22.8835 19.9686 22.1814C21.1848 21.4794 22.1946 20.4695 22.8966 19.2533C23.5987 18.0372 23.9681 16.6576 23.9679 15.2534C23.9677 13.8491 23.5977 12.4697 22.8952 11.2538H15.9682L15.9673 11.2543C16.6695 11.254 17.3595 11.4385 17.9678 11.7895C18.576 12.1404 19.0812 12.6453 19.4324 13.2534C19.7836 13.8615 19.9685 14.5514 19.9685 15.2536C19.9685 15.9559 19.7835 16.6457 19.4323 17.2538H19.4323Z">
+-            <aapt:attr
+-                name="android:fillColor">
+-                <gradient
+-                    android:startX="14.8015"
+-                    android:startY="23.274"
+-                    android:endX="21.7289"
+-                    android:endY="11.2755"
+-                    android:tileMode="clamp">
+-                    <item
+-                        android:color="#FCC934"
+-                        android:offset="0" />
+-                    <item
+-                        android:color="#FBBC04"
+-                        android:offset="1" />
+-                </gradient>
+-            </aapt:attr>
+-        </path>
+-        <path
+-            android:pathData="M15.9684 18.4206C17.7173 18.4206 19.1351 17.0028 19.1351 15.2539C19.1351 13.505 17.7173 12.0873 15.9684 12.0873C14.2195 12.0873 12.8018 13.505 12.8018 15.2539C12.8018 17.0028 14.2195 18.4206 15.9684 18.4206Z"
+-            android:fillColor="#1A73E8" />
+-        <path
+-            android:pathData="M15.9682 11.2539H22.8953C22.1933 10.0377 21.1835 9.02774 19.9674 8.32558C18.7514 7.62342 17.3718 7.25381 15.9676 7.25391C14.5634 7.25401 13.1839 7.62381 11.9679 8.32615C10.7519 9.02848 9.74231 10.0386 9.04053 11.2549L12.5041 17.2539L12.505 17.2544C12.1535 16.6464 11.9684 15.9566 11.9682 15.2544C11.9679 14.5521 12.1526 13.8622 12.5037 13.254C12.8547 12.6458 13.3597 12.1407 13.9679 11.7896C14.576 11.4385 15.2659 11.2538 15.9682 11.2539Z">
+-            <aapt:attr
+-                name="android:fillColor">
+-                <gradient
+-                    android:startX="9.04053"
+-                    android:startY="12.2541"
+-                    android:endX="22.8953"
+-                    android:endY="12.2541"
+-                    android:tileMode="clamp">
+-                    <item
+-                        android:color="#D93025"
+-                        android:offset="0" />
+-                    <item
+-                        android:color="#EA4335"
+-                        android:offset="1" />
+-                </gradient>
+-            </aapt:attr>
+-        </path>
+-    </group>
+-</vector>
+\ No newline at end of file
++<?xml version="1.0" encoding="utf-8"?>
++<!-- AEGIS (patch 208): the Create shortcut row in the Install and
++     create shortcut sheet used a Chrome-ball badge. The badge now
++     carries the Aegis shield - shortcuts open in Aegis. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:viewportWidth="31"
++    android:viewportHeight="31"
++    android:width="31dp"
++    android:height="31dp">
++    <path
++        android:pathData="M15.5,1 A14.5,14.5 0 1,0 15.5,30 A14.5,14.5 0 1,0 15.5,1 Z"
++        android:fillColor="#1C1E22" />
++    <path
++        android:pathData="M15.5,5.5 L23.5,8.3 V14.6 C23.5,19.4 20.2,23.5 15.5,25.5 C10.8,23.5 7.5,19.4 7.5,14.6 V8.3 Z"
++        android:fillColor="#F4F4F5" />
++    <path
++        android:pathData="M15.5,9.2 L10.8,20.2 H13.0 L14.1,17.5 H16.9 L18.0,20.2 H20.2 Z M15.5,13.0 L16.3,15.7 H14.7 Z"
++        android:fillColor="#1C1E22" />
++</vector>
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+new file mode 100644
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -0,0 +1,311 @@
++package org.chromium.chrome.browser.aegis;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
++import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.bookmarks.BookmarkItem;
++import org.chromium.url.GURL;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * AEGIS (patch 208): bookmarks + reading list sync over the Aegis ID
++ * account. Mirrors the password sync cycle (AegisPasswordsSettings):
++ * a cursor-based pull applies remote changes to the native BookmarkModel,
++ * then a local snapshot diff pushes adds, edits and removes.
++ *
++ * Wire types: "bookmark" (url bookmarks + folders) and "readinglist"
++ * (reading list entries, which are bookmark nodes in Chromium 156).
++ * Item key = the node GUID. Payload fields: title, url, folder, reading,
++ * parent (guid). Threading: HTTP runs on a single-thread executor; every
++ * BookmarkModel call runs on the main thread (the native bridge requires
++ * it). Echoes of our own pushes come back through pull and are no-ops
++ * here: identical content is never re-applied.
++ */
++public class AegisBookmarksSync {
++    public interface Callback {
++        void onResult(boolean ok, String summary);
++    }
++
++    private static final String PREFS = "aegis_bm_sync_prefs";
++    private static final String CURSOR_KEY = "aegis_bm_sync_cursor";
++    private static final String VERSIONS_KEY = "aegis_bm_sync_versions";
++    private static final String SNAPSHOT_KEY = "aegis_bm_sync_snapshot";
++
++    private static final java.util.concurrent.ExecutorService sExecutor =
++            java.util.concurrent.Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    /** Runs one full sync cycle: pull remote, apply, push local diffs. */
++    public static void run(Context context, Callback cb) {
++        final Context app = context.getApplicationContext();
++        AegisIdManager idm = AegisIdManager.getInstance(app);
++        if (!idm.isSignedIn() || !idm.hasVaultKey()) {
++            cb.onResult(false, "Sign in to Aegis ID first");
++            return;
++        }
++        sExecutor.execute(() -> cycle(app, idm, cb));
++    }
++
++    private static SharedPreferences prefs(Context c) {
++        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++    }
++
++    private static void cycle(Context c, AegisIdManager idm, Callback cb) {
++        Map<String, Long> versions = readVersions(c);
++        List<AegisSyncClient.SyncItem> items = new ArrayList<>();
++        long cursor = prefs(c).getLong(CURSOR_KEY, 0);
++        long next = cursor;
++        try {
++            AegisSyncClient client = idm.syncClient();
++            AegisSyncClient.PullResult result =
++                    client.pull(cursor, java.util.Arrays.asList("bookmark", "readinglist"));
++            items.addAll(result.items);
++            if (result.page != null) {
++                next = result.page.optLong("next_cursor", cursor);
++            }
++        } catch (Exception pullError) {
++            sMain.post(() -> cb.onResult(false, "Sync failed: " + pullError.getMessage()));
++            return;
++        }
++        final long nextCursor = next;
++        sMain.post(() -> {
++            String summary;
++            try {
++                applyRemote(c, items, versions);
++                summary = null;
++            } catch (Exception applyError) {
++                summary = "Sync failed: " + applyError.getMessage();
++            }
++            final String applySummary = summary;
++            if (applySummary != null) {
++                sExecutor.execute(() -> cb.onResult(false, applySummary));
++                return;
++            }
++            Map<String, String> local;
++            try {
++                local = snapshotLocal();
++            } catch (Exception modelError) {
++                final String m = "Sync failed: " + modelError.getMessage();
++                sExecutor.execute(() -> cb.onResult(false, m));
++                return;
++            }
++            sExecutor.execute(() -> {
++                try {
++                    AegisSyncClient client = idm.syncClient();
++                    int pushed = push(c, client, local, versions);
++                    prefs(c).edit().putLong(CURSOR_KEY, nextCursor).apply();
++                    cb.onResult(true, "Synced - " + pushed + " local change(s) pushed");
++                } catch (Exception pushError) {
++                    cb.onResult(false, "Sync failed: " + pushError.getMessage());
++                }
++            });
++        });
++    }
++
++    // ----------------------------------------------------------------- pull
++
++    /** Applies pulled items to the BookmarkModel. Main thread only. */
++    private static void applyRemote(Context c, List<AegisSyncClient.SyncItem> items,
++            Map<String, Long> versions) {
++        BookmarkModel model = BookmarkModel.getForProfile(
++                ProfileManager.getLastUsedRegularProfile());
++        if (model == null) throw new IllegalStateException("no bookmark model");
++        Map<String, BookmarkId> byGuid = new HashMap<>();
++        collect(model, model.getRootFolderId(), byGuid);
++        for (AegisSyncClient.SyncItem item : items) {
++            versions.put(item.key, item.version);
++            BookmarkId at = byGuid.get(item.key);
++            if (item.deleted) {
++                if (at != null) model.deleteBookmark(at);
++                byGuid.remove(item.key);
++                continue;
++            }
++            JSONObject p = item.plaintext;
++            if (p == null) continue;
++            String title = p.optString("title");
++            boolean folder = p.optBoolean("folder");
++            String url = p.optString("url");
++            String parentGuid = p.optString("parent");
++            if (at != null) {
++                BookmarkItem bi = model.getBookmarkById(at);
++                if (bi == null) continue;
++                if (!folder && !url.isEmpty() && bi.getUrl() != null
++                        && !url.equals(bi.getUrl().getSpec())) {
++                    model.setBookmarkUrl(at, new GURL(url));
++                }
++                if (!title.isEmpty() && !title.equals(bi.getTitle())) {
++                    model.setBookmarkTitle(at, title);
++                }
++                continue;
++            }
++            BookmarkId parentId = byGuid.get(parentGuid);
++            if (parentId == null || !model.doesBookmarkExist(parentId)
++                    || !model.isFolderVisible(parentId)) {
++                parentId = model.getMobileFolderId();
++            }
++            BookmarkId added;
++            if (folder) {
++                added = model.addFolder(parentId, model.getChildCount(parentId), title);
++            } else if ("readinglist".equals(item.type)) {
++                added = model.addToDefaultReadingList(title, new GURL(url));
++            } else {
++                added = model.addBookmark(parentId, model.getChildCount(parentId),
++                        title, new GURL(url));
++            }
++            if (added != null) byGuid.put(item.key, added);
++        }
++        writeVersions(c, versions);
++    }
++
++    /** Depth-first collection of guid -\> id. Main thread only. */
++    private static void collect(BookmarkModel model, BookmarkId id,
++            Map<String, BookmarkId> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi != null && bi.getGuid() != null && !bi.getGuid().isEmpty()) {
++            out.put(bi.getGuid(), id);
++        }
++        for (BookmarkId child : model.getChildIds(id)) {
++            collect(model, child, out);
++        }
++    }
++
++    // ----------------------------------------------------------------- push
++
++    /** Diffs the local snapshot against the last pushed one. Main thread
++     *  for the snapshot; the HTTP push itself runs on the executor. */
++    private static Map<String, String> snapshotLocal() {
++        BookmarkModel model = BookmarkModel.getForProfile(
++                ProfileManager.getLastUsedRegularProfile());
++        if (model == null) throw new IllegalStateException("no bookmark model");
++        Map<String, String> out = new HashMap<>();
++        BookmarkId rlRoot = model.getLocalOrSyncableReadingListFolder();
++        BookmarkId mobile = model.getMobileFolderId();
++        BookmarkId other = model.getOtherFolderId();
++        BookmarkId desktop = model.getDesktopFolderId();
++        if (mobile != null) walk(model, mobile, null, false, out);
++        if (other != null) walk(model, other, null, false, out);
++        if (desktop != null) walk(model, desktop, null, false, out);
++        if (rlRoot != null) walk(model, rlRoot, null, true, out);
++        return out;
++    }
++
++    private static void walk(BookmarkModel model, BookmarkId id, String parentGuid,
++            boolean reading, Map<String, String> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi == null) return;
++        String guid = bi.getGuid();
++        if (guid == null || guid.isEmpty()) return;
++        if (parentGuid != null) {
++            try {
++                JSONObject p = new JSONObject();
++                p.put("title", bi.getTitle() == null ? "" : bi.getTitle());
++                p.put("url", bi.getUrl() == null ? "" : bi.getUrl().getSpec());
++                p.put("folder", bi.isFolder());
++                p.put("reading", reading);
++                p.put("parent", parentGuid);
++                out.put(guid, p.toString());
++            } catch (Exception jsonError) {
++                return;
++            }
++        }
++        boolean childReading = reading || isReadingListRoot(model, id);
++        for (BookmarkId child : model.getChildIds(id)) {
++            walk(model, child, guid, childReading, out);
++        }
++    }
++
++    private static boolean isReadingListRoot(BookmarkModel model, BookmarkId id) {
++        BookmarkId rl = model.getDefaultReadingListFolder();
++        return rl != null && rl.equals(id);
++    }
++
++    /** HTTP push of the local diff. Executor thread. */
++    private static int push(Context c, AegisSyncClient client,
++            Map<String, String> local, Map<String, Long> versions) throws Exception {
++        JSONObject last = new JSONObject(prefs(c).getString(SNAPSHOT_KEY, "{}"));
++        List<AegisSyncClient.Change> changes = new ArrayList<>();
++        for (Map.Entry<String, String> e : local.entrySet()) {
++            if (e.getValue().equals(last.optString(e.getKey()))) continue;
++            JSONObject p = new JSONObject(e.getValue());
++            String type = p.optBoolean("reading") ? "readinglist" : "bookmark";
++            long base = versions.containsKey(e.getKey())
++                    ? versions.get(e.getKey()) : 0L;
++            changes.add(new AegisSyncClient.Change(type, e.getKey(), base, false, p));
++            versions.put(e.getKey(), base + 1);
++        }
++        JSONArray names = last.names();
++        if (names != null) {
++            for (int i = 0; i < names.length(); i++) {
++                String guid = names.optString(i);
++                if (local.containsKey(guid)) continue;
++                long base = versions.containsKey(guid) ? versions.get(guid) : 0L;
++                boolean reading = new JSONObject(last.optString(guid))
++                        .optBoolean("reading");
++                changes.add(AegisSyncClient.Change.deletion(
++                        reading ? "readinglist" : "bookmark", guid, base));
++                versions.put(guid, base + 1);
++            }
++        }
++        if (!changes.isEmpty()) client.push(changes);
++        StringBuilder snap = new StringBuilder("{");
++        boolean first = true;
++        for (Map.Entry<String, String> e : local.entrySet()) {
++            if (!first) snap.append(',');
++            first = false;
++            snap.append(JSONObject.quote(e.getKey())).append(':')
++                    .append(JSONObject.quote(e.getValue()));
++        }
++        snap.append('}');
++        prefs(c).edit()
++                .putString(SNAPSHOT_KEY, snap.toString())
++                .putString(VERSIONS_KEY, versionsJson(versions))
++                .apply();
++        return changes.size();
++    }
++
++    // ------------------------------------------------------- version store
++
++    private static Map<String, Long> readVersions(Context c) {
++        Map<String, Long> out = new HashMap<>();
++        try {
++            JSONObject o = new JSONObject(prefs(c).getString(VERSIONS_KEY, "{}"));
++            JSONArray names = o.names();
++            if (names != null) {
++                for (int i = 0; i < names.length(); i++) {
++                    out.put(names.optString(i), o.optLong(names.optString(i)));
++                }
++            }
++        } catch (Exception bad) {
++            // start fresh
++        }
++        return out;
++    }
++
++    private static String versionsJson(Map<String, Long> versions) {
++        JSONObject o = new JSONObject();
++        for (Map.Entry<String, Long> e : versions.entrySet()) {
++            try {
++                o.put(e.getKey(), e.getValue().longValue());
++            } catch (Exception bad) {
++                // skip one key rather than fail the cycle
++            }
++        }
++        return o.toString();
++    }
++
++    private static void writeVersions(Context c, Map<String, Long> versions) {
++        prefs(c).edit().putString(VERSIONS_KEY, versionsJson(versions)).apply();
++    }
++}
+
