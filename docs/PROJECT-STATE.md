@@ -58,6 +58,23 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 17:35Z Dec-4 — APK #183 分诊与修复（ee052e9），APK #184 重发：**
+- #183 RED @ 4618b7c：不是 APPLY（链全过）而是 javac——
+  `AegisEcosystemSettings.java:228 cannot find symbol: AegisBookmarksSync`
+  + GN-deps 提示。根因：patch 208 把新文件 AegisBookmarksSync.java 加进了
+  源码树，却没在 chrome_android_java_sources.gni 的 aegis 块里注册，
+  chrome_java 只编译 gni 列出的源文件 → 引用方找不到类。
+- 修复：gen_208.py 增第 6 节（gni 插入 hunk，AegisBookmarksSync 落在
+  aegis/sync 对之后 = 80 行）；从 pristine 树重建 208（badge 底稿用
+  chromium_file.fetch 现取——沙箱回滚清了 /tmp 旧底稿）；链 130/130
+  GREEN；gni 80 行 + 三文件 brace=0 树内核验通过。
+- 本地仓库曾被快照回滚到 patch-126 时代（HEAD=4cafe3b，仅 55 个补丁），
+  已 reset --hard origin/main 恢复（4a78111 → 修复后 ee052e9）。教训：
+  会话开始先核对 git log 与补丁数，别信上次会话的内存。
+- Windows #96 继续跑（4618b7c）：gni 只影响 Android 构建图，桌面车道
+  不受此错影响，无需重发。
+- **APK #184** = 47387206644 @ ee052e9（in_progress）。
+
 **UPDATE 13:10Z Dec-4 — r183 波：patch 208（4618b7c），APK #183 + WIN #96 双发：**
 - 用户报告 6 项（截图 5217/5218）+ 上轮遗留 2 项，全部定位到具体代码：
   1. 横滑切 tab 又开 sheet = dispatchTouchEvent 在横滑期间饿死
