@@ -63,7 +63,7 @@
 +                                            cred.getUsername(), null,
 +                                            cred.getPassword(), null),
 +                                    (putResult, putError) -> {
-+                                        if (error != null) {
++                                        if (putError != null) {
 +                                            android.util.Log.e(
 +                                                    "AegisPasswords",
 +                                                    "vault insert failed: "
@@ -113,7 +113,7 @@
 +                                        return Boolean.TRUE;
 +                                    },
 +                                    (rmResult, rmError) -> {
-+                                        if (error != null) {
++                                        if (rmError != null) {
 +                                            android.util.Log.e(
 +                                                    "AegisPasswords",
 +                                                    "vault remove failed: "
