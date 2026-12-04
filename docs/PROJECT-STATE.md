@@ -58,6 +58,32 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 03:30Z Dec-4 — r178 四连 bug 修复（207K = 53d83b7）；APK #179 + WIN #94 已派：**
+- 用户确认测的是 r178，四个 bug 全部成立。逐一定位根因并修复：
+- **A 菜单 sheet 磁贴两主题全空**：GridLayout 权重 spec 在 wrap-content
+  ScrollView 里坍缩为零尺寸格子（真实根因，非资源/非着色问题）。
+  AegisMenuSheet 网格重写为 LinearLayout 行 + 权重 1 磁贴（addTile 调用点
+  与 131 锚点保持原名原序）。改 patch 100（新文件 179 行）。
+- **B 后台音频**：204+207 修的是 WebMediaPlayer 层；渲染器侧媒体挂起仍在。
+  ChromeApplicationImpl.onCreate 追加 disable-background-media-suspend
+  （ContentMain 之前，native cmdline 继承）。改 patch 111。
+- **C dock 长按关标签**：武装区 = width-56px（≈18dp 细条）+ 131 的 pill
+  长按（开标签网格）与之竞争。手势检测器改为对半分：右半 = Close tab
+  胶囊，左半 = 标签网格；删除 131 里竞争的 mPill.setOnLongClickListener
+  hunk（连带 -7 位移修正）。
+- **D 密码同步**：banked .so 可带陈旧 GEN_JNI 表（crash 1795784411305 曾
+  记录"Native method not present"）：getAllCredentials 等旧条目在而新的
+  insert/remove 条目缺失 → 每次合并必炸。205 重写为：native 失败时落到
+  本地加密 vault（页面列表的真正数据源）→ 同步照常完成、密码可见。
+- **教训（脚本重复运行翻倍 bug）**：fix 脚本非幂等 + 反复重跑 = 111 里
+  switch 块重复 5 次、131 残留孤儿上下文/头。最终全部清理并验证：
+  111 hunk = 6/20（1 份），131 = 孤儿段删除，preflight **129/129 严格 GREEN**
+  （中途修 207 计数 19→21、111 19→20）。
+- **APK #179** = 47258271595 @ 53d83b7；**WIN #94** = 47258275332。
+- r178 dex/.so 取证：R8 全混淆 → 静态字符串法不可用（连 currentTimeMicros
+  都搜不到）；merged manifest = 完整媒体栈（PlaybackListenerService
+  FGS=mediaPlayback ✓），上游 PasswordStoreBridge 本就路由 ForTesting ✓。
+
 **UPDATE 13:35Z Dec-3 — APK #178 GREEN；用户 r176 误报定位（测的是 #176）；r178 APK 已交付：**
 - 用户上传 5147/5149/5150 + 两段视频（13:18-13:22Z 测试）。诊断：**装的是
   #176**（13:18Z 时 #178 还没出包）。菜单 sheet 空体 + 密码 insert
