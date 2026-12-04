@@ -1,61 +1,130 @@
---- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-02 12:59:11.918898454 +0000
-+++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java	2026-12-02 12:59:11.918898454 +0000
-@@ -582,28 +582,47 @@
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -582,28 +582,106 @@
                  // re-login, which also lost the fresh sign-in. The merge is
                  // now fail-soft: a broken bridge reports and stops the sync
                  // instead of crashing the browser.
 -                boolean bridgeBroken = false;
-+                // AEGIS (patch 205, r169 review): the bridge failure was
-+                // swallowed here since 189, so builds shipped with an
-+                // unknown persistent insert/remove exception while
-+                // getAllCredentials on the same GEN_JNI table works.
-+                // Capture and SHOW the real throwable; a null bridge is a
-+                // distinct reportable failure, not a silent "Synced".
-+                String bridgeErrorText = null;
-                 for (PasswordStoreCredential cred : insertsFinal) {
+-                for (PasswordStoreCredential cred : insertsFinal) {
 -                    if (mBridge == null) continue;
-+                    if (mBridge == null) {
-+                        bridgeErrorText = "store bridge is null";
-+                        break;
-+                    }
-                     try {
-                         mBridge.insertPasswordCredential(cred);
-                     } catch (Throwable bridgeError) {
+-                    try {
+-                        mBridge.insertPasswordCredential(cred);
+-                    } catch (Throwable bridgeError) {
 -                        bridgeBroken = true;
-+                        bridgeErrorText = "insert: " + bridgeError;
-+                        android.util.Log.e("AegisPasswords",
-+                                "sync merge insert failed", bridgeError);
-+                        break;
-                     }
-                 }
+-                    }
+-                }
 -                for (PasswordStoreCredential cred : deletesFinal) {
 -                    if (mBridge == null) continue;
 -                    try {
 -                        mBridge.removePasswordCredential(cred);
 -                    } catch (Throwable bridgeError) {
 -                        bridgeBroken = true;
-+                if (bridgeErrorText == null) {
-+                    for (PasswordStoreCredential cred : deletesFinal) {
-+                        if (mBridge == null) {
-+                            bridgeErrorText = "store bridge is null";
+-                    }
+-                }
+-                if (bridgeBroken) {
+-                    if (isAdded()) {
+-                        Toast.makeText(getContext(),
+-                                "Password store unavailable - restart to "
+-                                        + "finish sync",
++                // AEGIS (patch 205, r169 review): surface bridge failures
++                // instead of silently reporting "Synced".
++                // AEGIS (patch 205, r178 review): the banked .so can ship a
++                // stale GEN_JNI table (crash 1795784411305) where older
++                // entries (getAllCredentials) resolve but newer insert/
++                // remove entries do not -> "Native method not found" on
++                // every merge. The vault is the list source for this page,
++                // so on ANY native failure the merge persists through the
++                // local encrypted vault instead: the sync completes and the
++                // credentials stay visible even with a dead native bridge.
++                String bridgeErrorText = null;
++                for (PasswordStoreCredential cred : insertsFinal) {
++                    boolean written = false;
++                    if (mBridge != null) {
++                        try {
++                            mBridge.insertPasswordCredential(cred);
++                            written = true;
++                        } catch (Throwable bridgeError) {
++                            android.util.Log.e("AegisPasswords",
++                                    "sync merge insert failed; falling back"
++                                            + " to vault",
++                                    bridgeError);
++                        }
++                    }
++                    if (!written) {
++                        if (mVault == null) {
++                            bridgeErrorText =
++                                    "insert: no bridge and no vault";
 +                            break;
 +                        }
 +                        try {
-+                            mBridge.removePasswordCredential(cred);
-+                        } catch (Throwable bridgeError) {
-+                            bridgeErrorText = "remove: " + bridgeError;
-+                            android.util.Log.e("AegisPasswords",
-+                                    "sync merge remove failed", bridgeError);
++                            mVault.post(
++                                    v -> v.put(null,
++                                            cred.getUrl().getSpec(),
++                                            cred.getUsername(), null,
++                                            cred.getPassword(), null),
++                                    (result, error) -> {
++                                        if (error != null) {
++                                            android.util.Log.e(
++                                                    "AegisPasswords",
++                                                    "vault insert failed: "
++                                                            + error);
++                                        }
++                                    });
++                        } catch (Throwable vaultError) {
++                            bridgeErrorText = "insert: " + vaultError;
 +                            break;
 +                        }
-                     }
-                 }
--                if (bridgeBroken) {
++                    }
++                }
++                for (PasswordStoreCredential cred : deletesFinal) {
++                    boolean removed = false;
++                    if (mBridge != null) {
++                        try {
++                            mBridge.removePasswordCredential(cred);
++                            removed = true;
++                        } catch (Throwable bridgeError) {
++                            android.util.Log.e("AegisPasswords",
++                                    "sync merge remove failed; falling back"
++                                            + " to vault",
++                                    bridgeError);
++                        }
++                    }
++                    if (!removed && mVault != null) {
++                        try {
++                            mVault.post(
++                                    v -> {
++                                        String spec =
++                                                cred.getUrl().getSpec();
++                                        String host =
++                                                cred.getUrl().getHost();
++                                        for (AegisPwVault.Entry entry
++                                                : v.list()) {
++                                            if (entry.origin != null
++                                                    && (entry.origin.equals(
++                                                            spec)
++                                                    || entry.origin.contains(
++                                                            host))) {
++                                                v.remove(entry.id);
++                                            }
++                                        }
++                                    },
++                                    (result, error) -> {
++                                        if (error != null) {
++                                            android.util.Log.e(
++                                                    "AegisPasswords",
++                                                    "vault remove failed: "
++                                                            + error);
++                                        }
++                                    });
++                        } catch (Throwable vaultError) {
++                            android.util.Log.e("AegisPasswords",
++                                    "vault remove failed: " + vaultError);
++                        }
++                    }
++                }
 +                if (bridgeErrorText != null) {
-                     if (isAdded()) {
-                         Toast.makeText(getContext(),
--                                "Password store unavailable - restart to "
--                                        + "finish sync",
++                    if (isAdded()) {
++                        Toast.makeText(getContext(),
 +                                "Store write failed: " + bridgeErrorText,
                                  Toast.LENGTH_LONG).show();
                          reloadList();

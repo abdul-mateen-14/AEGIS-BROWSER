@@ -102,21 +102,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/home/Aegi
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
-@@ -218,6 +218,13 @@
-         // Hide affordance (patch 113): the user decides when the dock goes.
-         mPill.addView(makeButton(R.drawable.aegis_ic_collapse, R.string.aegis_dock_hide,
-                 this::collapse));
-+        // APK review 2026-11-15: long-pressing the dock opens the tab
-+        // manager sheet.
-+        mPill.setOnLongClickListener(
-+                v -> {
-+                    openTabGrid();
-+                    return true;
-+                });
- 
-         // Fling down dismisses the capsule; horizontal flings switch tabs
-         // (patch 113: the dock doubles as Chrome Android's address-bar
-@@ -484,9 +491,10 @@
+@@ -484,9 +484,10 @@
          if (tab == null || tab.getUrl() == null) {
              next = getContext().getString(R.string.aegis_dock_search_hint);
          } else if (UrlUtilities.isNtpUrl(tab.getUrl())) {
@@ -130,7 +116,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
          } else {
              next = stripScheme(tab.getUrl().getSpec());
          }
-@@ -497,6 +505,12 @@
+@@ -497,6 +498,12 @@
              mLastBound = next;
              mUrlPill.setText(next);
          }
@@ -143,7 +129,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
      }
  
      private static String stripScheme(@Nullable String spec) {
-@@ -518,6 +532,9 @@
+@@ -518,6 +525,9 @@
                  .onMenuOrKeyboardAction(
                          R.id.new_tab_menu_id, /* fromMenu= */ false,
                          /* menuItemData= */ null, /* triggeringMotion= */ null);
@@ -153,7 +139,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
      }
  
      /** Opens the Aegis glass tab grid (patch 100). */
-@@ -547,11 +564,54 @@
+@@ -547,11 +557,54 @@
          }
      }
  

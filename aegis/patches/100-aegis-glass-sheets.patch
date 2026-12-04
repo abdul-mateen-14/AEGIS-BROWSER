@@ -181,7 +181,7 @@
 
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,179 @@
 +// Copyright 2026 The Aegis Browser Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -191,7 +191,6 @@
 +import android.graphics.Typeface;
 +import android.view.Gravity;
 +import android.view.ViewGroup;
-+import android.widget.GridLayout;
 +import android.widget.LinearLayout;
 +import android.widget.ScrollView;
 +import android.widget.TextView;
@@ -202,7 +201,7 @@
 +
 +/**
 + * Aegis glass menu sheet (patch 100, spec Table 4): the page context header
-+ * (domain + hardened pill) over a 4 x 2 grid of quiet, monochrome quick
++ * (domain + hardened pill) over a 4-column grid of quiet, monochrome quick
 + * actions. The dock menu button is its only entry point; a downward fling on
 + * the scrim dismisses it. Each tile reuses the browser's own menu action
 + * ids, so behavior and metrics stay stock.
@@ -242,9 +241,14 @@
 +
 +        ScrollView scroll = new ScrollView(getContext());
 +        scroll.setVerticalScrollBarEnabled(false);
-+        GridLayout grid = new GridLayout(getContext());
-+        grid.setColumnCount(4);
-+        int gap = (int) (6 * getResources().getDisplayMetrics().density);
++        // AEGIS (patch 100, r178 review): GridLayout weight-specs collapsed
++        // to zero-size cells inside this wrap-content ScrollView - the tiles
++        // were invisible in BOTH themes on r176/r178. Plain LinearLayout
++        // rows with weight-1 tiles cannot collapse. The addTile call sites
++        // (and the patch-131 context anchors) keep the same 'grid' name and
++        // tile order; 'grid' is now the vertical container of rows.
++        LinearLayout grid = new LinearLayout(getContext());
++        grid.setOrientation(LinearLayout.VERTICAL);
 +        addTile(grid, R.string.aegis_menu_new_tab, R.drawable.aegis_ic_plus,
 +                () -> fire(R.id.new_tab_menu_id));
 +        addTile(grid, R.string.aegis_menu_private_tab, R.drawable.aegis_ic_incognito,
@@ -276,8 +280,23 @@
 +                        ViewGroup.LayoutParams.WRAP_CONTENT));
 +    }
 +
-+    private void addTile(GridLayout grid, int labelRes, int iconRes, Runnable action) {
++    // Row cursor for the 4-column tile grid (patch 100 r178 rewrite).
++    private LinearLayout mTileRow;
++    private int mTilesInRow;
++
++    private void addTile(LinearLayout grid, int labelRes, int iconRes, Runnable action) {
 +        int density = (int) getResources().getDisplayMetrics().density;
++        if (mTileRow == null || mTilesInRow == 4) {
++            mTileRow = new LinearLayout(getContext());
++            mTileRow.setOrientation(LinearLayout.HORIZONTAL);
++            mTileRow.setGravity(Gravity.CENTER_VERTICAL);
++            grid.addView(
++                    mTileRow,
++                    new LinearLayout.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT));
++            mTilesInRow = 0;
++        }
 +        LinearLayout tile = new LinearLayout(getContext());
 +        tile.setOrientation(LinearLayout.VERTICAL);
 +        tile.setGravity(Gravity.CENTER);
@@ -311,12 +330,12 @@
 +        labelLp.topMargin = density * 6;
 +        tile.addView(label, labelLp);
 +
-+        GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
-+                GridLayout.spec(GridLayout.UNDEFINED),
-+                GridLayout.spec(GridLayout.UNDEFINED));
-+        glp.width = 0;
-+        tile.setLayoutParams(glp);
-+        grid.addView(tile);
++        // Weight-1 width: every tile in the row takes an equal quarter.
++        mTileRow.addView(
++                tile,
++                new LinearLayout.LayoutParams(
++                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        mTilesInRow++;
 +    }
 +
 +    private void fire(int menuId) {

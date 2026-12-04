@@ -2,7 +2,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicati
 index 13ce932..dcef9c3 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImpl.java
-@@ -47,6 +47,12 @@ public class ChromeApplicationImpl extends SplitCompatApplication.Impl {
+@@ -47,6 +47,20 @@ public class ChromeApplicationImpl extends SplitCompatApplication.Impl {
      public void onCreate() {
          super.onCreate();
  
@@ -11,6 +11,14 @@ index 13ce932..dcef9c3 100644
 +        // direct reference is what keeps the trap class alive under R8.
 +        org.chromium.chrome.browser.aegis.AegisCrashTrap.install(
 +                getApplication());
++        // AEGIS (patch 111, r178 review): background-audio belt-and-
++        // suspenders. Patches 204/207 keep WebMediaPlayer playing while
++        // hidden; this switch also stops renderer-side media suspension at
++        // the source (IsBackgroundSuspendEnabled reads it first). Must run
++        // before ContentMain so the native command line inherits it.
++        org.chromium.base.CommandLine.getInstance().appendSwitch(
++                "disable-background-media-suspend");
++
 +
          // This Impl is only instantiated in the browser process; SplitChromeApplication uses the
          // base Impl for all other processes so that the chrome split is never loaded there.

@@ -180,20 +180,24 @@
  import org.chromium.chrome.browser.tab.TabObserver;
  import org.chromium.chrome.browser.tabmodel.TabModel;
  import org.chromium.chrome.browser.tabmodel.TabModelUtils;
-@@ -289,6 +291,17 @@
+@@ -289,6 +291,21 @@
                                  }
                                  return false;
                              }
 +
 +                            @Override
 +                            public void onLongPress(MotionEvent e) {
-+                                // AEGIS (patch 207J, r176 review): the direct
-+                                // close fired mid-swipe (113 gesture shares the
-+                                // touch stream) and chain-closed tabs. Holding
-+                                // only the right EDGE now arms a 'Close tab'
-+                                // pill; the tab closes on an explicit tap.
-+                                if (e.getX() < getWidth() - EDGE_DP_PX) return;
-+                                showCloseTabPill();
++                                // AEGIS (patch 207J2, r178 review): the 56px
++                                // edge zone was a sliver (real-hold misses it)
++                                // and the 131 pill long-click raced this path.
++                                // The hold now splits the dock: right half
++                                // arms the 'Close tab' pill, left half keeps
++                                // the tab-manager sheet from 131.
++                                if (e.getX() >= getWidth() / 2f) {
++                                    showCloseTabPill();
++                                } else {
++                                    openTabGrid();
++                                }
 +                            }
                          });
  
