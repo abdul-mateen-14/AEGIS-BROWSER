@@ -1,6 +1,6 @@
 --- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
-@@ -582,28 +582,106 @@
+@@ -582,28 +582,110 @@
                  // re-login, which also lost the fresh sign-in. The merge is
                  // now fail-soft: a broken bridge reports and stops the sync
                  // instead of crashing the browser.
@@ -107,6 +107,10 @@
 +                                                v.remove(entry.id);
 +                                            }
 +                                        }
++                                        // VaultTask<T>.run returns T - a
++                                        // block lambda without return is a
++                                        // javac error (killed build #179).
++                                        return Boolean.TRUE;
 +                                    },
 +                                    (result, error) -> {
 +                                        if (error != null) {
