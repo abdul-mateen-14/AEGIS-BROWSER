@@ -58,6 +58,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 09:10Z Dec-4 — #180 日志到手，根因修复（205L = 016a2fc）；APK #181 + WIN #95 双发：**
+- WIN #94（53d83b7）**SUCCESS** — windows lane 过（4-bug 修复波的 C++ 侧无恙）。
+- #180（470ca2a）失败，但这次日志可取（127KB zip）：javac 恰好 2 个错误，
+  均为 "variable error is already defined in method syncNow(Context)" —
+  我在 vault 兜底回调里用的 lambda 参数名 `error` 与 syncNow 既有局部变量
+  `error` 冲突（Java 禁止 lambda 参数遮蔽外围局部变量）。18 min ninja 处
+  chrome_java 失败。
+- 修复：insert 回调改 `(putResult, putError)`，remove 回调改
+  `(rmResult, rmError)`，正文引用同步改；无行数变化。应用树核验：4 个名字
+  无冲突，文件内剩余 3 处 `(result, error)` 均为 r178 已验证通过的旧 lambda
+  （位于其他方法）。javac 全目标只有这 2 错 → 修后 chrome_java 应过。
+- 链 129/129 strict GREEN。
+- **APK #181** = 47310017402 @ 016a2fc（in_progress）；**WIN #95** =
+  47310022978 @ 016a2fc（in_progress）。教训补录：新增 lambda 参数一律避开
+  外围作用域既有名（error/result/host/spec 是高危名）。
+
 **UPDATE 08:00Z Dec-4 — #179 失败定位与修复（205K = 470ca2a）；APK #180 已派：**
 - #179（47258271595 @ 53d83b7）失败：API 无日志可取（job-level logs =
   BlobNotFound，run logs = 空 zip，check-run 无 annotations）。时间线
