@@ -58,6 +58,21 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 11:05Z Dec-4 — #181 日志：205L 漏改两处 body 引用（205M = ec16fd1）；APK #182 已派：**
+- #181（016a2fc）失败：javac 2 errors，"local variables referenced from a
+  lambda expression must be final or effectively final" @ 622/672 = 两个
+  兜底回调里的 `if (error != null)` 行仍解析到 syncNow 的外围 `error`
+  （方法内被重新赋值 → 非 effectively final）。205L 只改了参数名和
+  log 拼接行，漏了这两行。
+- 修复 205M：`if (putError != null)` / `if (rmError != null)`。全 patch
+  裸 `error` 审计：仅剩注释一处。应用树 621/622/671/672 逐行核验。
+- #181 的 javac 全目标错误总数仍 = 2 → 修后 chrome_java 应过。
+- 链 129/129 strict GREEN。
+- **APK #182** = 47310017402 的后继 = 47327298592 @ ec16fd1（in_progress）。
+  WIN #95（016a2fc）仍在跑，不受 java-only 补丁影响。
+- 教训强化：**lambda 体三处引用点（参数行 / if 行 / 拼接行）必须逐一核**
+  ；修完必须对整个新代码块 grep 裸变量名，不能只验证锚点行。
+
 **UPDATE 09:10Z Dec-4 — #180 日志到手，根因修复（205L = 016a2fc）；APK #181 + WIN #95 双发：**
 - WIN #94（53d83b7）**SUCCESS** — windows lane 过（4-bug 修复波的 C++ 侧无恙）。
 - #180（470ca2a）失败，但这次日志可取（127KB zip）：javac 恰好 2 个错误，
