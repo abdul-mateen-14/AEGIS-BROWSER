@@ -58,6 +58,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 13:10Z Dec-4 — r183 波：patch 208（4618b7c），APK #183 + WIN #96 双发：**
+- 用户报告 6 项（截图 5217/5218）+ 上轮遗留 2 项，全部定位到具体代码：
+  1. 横滑切 tab 又开 sheet = dispatchTouchEvent 在横滑期间饿死
+     GestureDetector，500ms 长按不取消、拖拽中途触发 131 sheet。
+     修复 = 检测器先收每个事件再判定滑动。
+  2. 切 tab 只在抬起时按位移判定一次；onFling 横向分支删除（防双切）。
+  3. 右半长按 pill 不可见 = Android 默认裁剪子视图，负平移的 pill 被
+     裁掉 → dock+父容器 setClipChildren(false)；URL pill 上的长按跳过
+     分割（归 168 安全 sheet，消除双触发竞态）。
+  4. verified 勾 + lookalike 警告进隐私 tab：删 167 的 !privateModel 门。
+  5. Tab sheet 滚动钳制 62% 窗高，New tab / New private tab 页脚常驻。
+  6. Create shortcut 徽标 = chrome_logo_on_circular_background 矢量整体
+     换 Aegis 盾形（上游 AppInstallMenuHandler → PwaUniversalInstall
+     BottomSheet 用它作徽标，156 tag 实测确认）。
+  7. 新功能 AegisBookmarksSync：书签+阅读列表经 Aegis ID 同步（pull
+     cursor + 本地快照 diff push；模型操作主线程、HTTP executor、
+     回声安全）。入口 = Aegis ID 对话框 "Sync bookmarks & reading list"。
+- 工程教训（本波踩满）：patch 生成必须从 pristine 树构建（208 生成后
+  被 mv 回旧文件覆盖过一次）；相邻区域禁止拆成共享上下文的两个 hunk
+  （dock 与 eco 各合并一次）；无尾换行的上游资源替换需 \ No newline
+  标记；brace 平衡要用字符字面量感知扫描器核验。
+- 基线：#182 APK SUCCESS（ec16fd1）= 四 bug 修复波已证实。
+- **APK #183** = 47370989574、**WIN #96** = 47370996698，均 @ 4618b7c
+  （in_progress）。链 130/130 strict GREEN。
+
 **UPDATE 11:05Z Dec-4 — #181 日志：205L 漏改两处 body 引用（205M = ec16fd1）；APK #182 已派：**
 - #181（016a2fc）失败：javac 2 errors，"local variables referenced from a
   lambda expression must be final or effectively final" @ 622/672 = 两个
