@@ -58,6 +58,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 08:00Z Dec-4 — #179 失败定位与修复（205K = 470ca2a）；APK #180 已派：**
+- #179（47258271595 @ 53d83b7）失败：API 无日志可取（job-level logs =
+  BlobNotFound，run logs = 空 zip，check-run 无 annotations）。时间线
+  03:19→04:40（1h21m）= 编译期。
+- 根因：205 vault 兜底的 remove 路径用了**无 return 的块 lambda**
+  `v -> { for ... v.remove }`，而 VaultTask<T>.run 返回 T → javac
+  "missing return statement" → chrome_java 编译失败。本地 preflight 只测
+  git apply，测不出 javac —— 教训：**patch 链 preflight 需要补 javac 语法
+  检查（至少对新增/重写文件做块级括号+return 语义审查）**。
+- 修复：`return Boolean.TRUE;`（T 推断 Boolean，callback (Boolean,String)
+  不变）；hunk 计数 107→110（按实际 side 计数核验，第一次手数错了，
+  preflight 抓到 corrupt patch at 136 后修正）。
+- 复扫 100/111/207/205 全部新 Java：括号平衡 0、唯一 GridLayout 残留 =
+  注释、lambda return 语义全部核过。
+- 本地 repo 又被沙箱回滚过一次（4cafe3b），已 reset 到 origin/main。
+- **APK #180** = 47289092437 @ 470ca2a（in_progress）。WIN #94 仍在跑
+  （windows lane 不编译 android java，不受此 bug 影响）。
+
 **UPDATE 03:30Z Dec-4 — r178 四连 bug 修复（207K = 53d83b7）；APK #179 + WIN #94 已派：**
 - 用户确认测的是 r178，四个 bug 全部成立。逐一定位根因并修复：
 - **A 菜单 sheet 磁贴两主题全空**：GridLayout 权重 spec 在 wrap-content
