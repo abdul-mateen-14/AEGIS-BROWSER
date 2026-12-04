@@ -62,12 +62,12 @@
 +                                            cred.getUrl().getSpec(),
 +                                            cred.getUsername(), null,
 +                                            cred.getPassword(), null),
-+                                    (result, error) -> {
++                                    (putResult, putError) -> {
 +                                        if (error != null) {
 +                                            android.util.Log.e(
 +                                                    "AegisPasswords",
 +                                                    "vault insert failed: "
-+                                                            + error);
++                                                            + putError);
 +                                        }
 +                                    });
 +                        } catch (Throwable vaultError) {
@@ -112,12 +112,12 @@
 +                                        // javac error (killed build #179).
 +                                        return Boolean.TRUE;
 +                                    },
-+                                    (result, error) -> {
++                                    (rmResult, rmError) -> {
 +                                        if (error != null) {
 +                                            android.util.Log.e(
 +                                                    "AegisPasswords",
 +                                                    "vault remove failed: "
-+                                                            + error);
++                                                            + rmError);
 +                                        }
 +                                    });
 +                        } catch (Throwable vaultError) {
