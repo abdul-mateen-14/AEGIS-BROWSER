@@ -1,0 +1,23 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -244,8 +244,6 @@
+         String up = folderPath(model, parent);
+         return up.isEmpty() ? title : up + "/" + title;
+     }
+-        }
+-    }
+ 
+     // ----------------------------------------------------------------- push
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -303,7 +303,6 @@
+             walk(model, child, key, childReading, out);
+         }
+     }
+-    }
+ 
+     private static boolean isReadingListRoot(BookmarkModel model, BookmarkId id) {
+         BookmarkId rl = model.getDefaultReadingListFolder();
