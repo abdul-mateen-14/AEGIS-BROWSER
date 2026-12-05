@@ -58,6 +58,20 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 14:05Z Dec-5 — #188 分诊（第 9 败）+ patch 212（4b9bb80），APK #189 重发；WIN #97 SUCCESS：**
+- **里程碑：Windows x64 #97 = SUCCESS**（97768d1）—— 桌面整包（C++/
+  native/Aegis 全部编译链接）首次绿灯。桌面车道交付。
+- #188 RED @ javac：chrome_java **仅 1 错** —— folderPath 把父节点
+  BookmarkId 传给 isSpecialFolder(BookmarkItem item)。又是「查过方法
+  名、没查签名」；186 教训的变体。212=先取父 BookmarkItem，null 回退
+  视为根（语义同原 null-parent 守卫）。javac 一次报全目标所有错误 →
+  1 错 = 其余全部 aegis 代码类型检查通过，GO 置信度高。
+- java_check 门禁自愈化：沙箱回收清 pip 包，javalang 缺失时自动重装
+  （本次回收已实测触发并恢复）。
+- 链 134/134 + GATE 21 files clean；**APK #189** = 47528229126 @
+  4b9bb80 in_progress（~2-4h）。剩余风险位=chrome_java 之后的资源/
+  dex/打包阶段（从未到达过）。
+
 **UPDATE 12:45Z Dec-5 — #187 分诊（第 8 败）+ patch 211（f4ab02e），APK #188 重发：**
 - #187 RED @ turbine：AegisBookmarksSync.java:248 "unexpected token: }"。
   根因=210 的 collect/walk 替换 hunk 都在旧方法**闭括号前一行**截止，
