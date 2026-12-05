@@ -58,6 +58,30 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 20:30Z Dec-4 — r184 波：patch 209（97768d1），APK #186 + WIN #97 双发；#184 分诊 + 后端上线实测：**
+- #184 RED @ ee052e9：turbine `could not resolve AegisSyncClient.SyncItem`
+  ——AegisBookmarksSync（aegis 包）引用 aegis.sync 子包的类却没 import。
+  208 补 import（aba16ba）；#185 在派发后主动取消（被 209 超越）。
+- **patch 209** 六项落地（侦察=三路并行 Explore）：
+  1. 密码不再回退进 passkey vault（205 的 fail-soft 是泄漏根因）；
+     store 写失败时回滚 pull cursor，下次 sync 重试，凭据留在服务端。
+  2. migrateVaultPasswords()：把旧构建误存进 vault 的密码（无
+     credentialId 条目）搬回真库；Passkeys 区只显示有 credentialId 的。
+  3. AegisPwVault：Keystore key 丢失时不再静默生成新 key 把旧 blob
+     变砖——旧 blob 改名 .orphaned 保留。（更新丢密码=一次性 applicationId
+     切换重装；同签名更新下 Login Data 与 vault 都在。）
+  4. Samsung 式背景播放：dock 在每次导航注入 visibility 欺骗
+     （hidden=false + 吞 visibilitychange/freeze）。
+  5. neterror.html 整文件替换——我们的设计就是原生页，所有 ERR_* 一套
+     样式；闪烁根因=旧包先渲染 stock 再翻 overlay。
+  6. Aegis ID 对话框加书签/阅读列表开关；引擎 pull/push 均遵从。
+- **后端上线**：ALLOWED_ITEM_TYPES + D1 CHECK 加 readinglist（表重建
+  迁移，23 行平移）；worker 部署 0d4124fc；真机级 smoke PASS
+  （push 双数据集/pull/tombstone/export 全绿，测试账号已清理）。
+- 链 131/131 strict GREEN；树内核验=5 个 Java 文件 brace=0、
+  neterror 无 wrapper 残留。
+- **APK #186** = 47492209031、**WIN #97** = 47492211944 @ 97768d1。
+
 **UPDATE 17:35Z Dec-4 — APK #183 分诊与修复（ee052e9），APK #184 重发：**
 - #183 RED @ 4618b7c：不是 APPLY（链全过）而是 javac——
   `AegisEcosystemSettings.java:228 cannot find symbol: AegisBookmarksSync`
