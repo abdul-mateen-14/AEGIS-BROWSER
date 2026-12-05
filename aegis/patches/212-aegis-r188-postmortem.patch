@@ -1,0 +1,14 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -238,7 +238,9 @@
+         if (bi == null || bi.getTitle() == null) return "";
+         String title = bi.getTitle();
+         BookmarkId parent = bi.getParentId();
+-        if (parent == null || model.isSpecialFolder(parent)) {
++        BookmarkItem parentItem = parent == null ? null
++                : model.getBookmarkById(parent);
++        if (parentItem == null || model.isSpecialFolder(parentItem)) {
+             return title;
+         }
+         String up = folderPath(model, parent);
