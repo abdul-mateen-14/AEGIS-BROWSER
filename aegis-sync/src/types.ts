@@ -43,7 +43,7 @@ export interface AuthContext {
   deviceId: string | null;
 }
 
-export const ALLOWED_ITEM_TYPES = ['bookmark', 'tab', 'setting', 'password', 'autofill'];
+export const ALLOWED_ITEM_TYPES = ['bookmark', 'tab', 'setting', 'password', 'autofill', 'readinglist'];
 export const VALID_PLATFORMS = ['android', 'windows', 'linux', 'macos', 'other'];
 
 // Limits tuned for the Cloudflare free tier.

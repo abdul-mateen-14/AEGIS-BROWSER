@@ -44,7 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, kind);
 CREATE TABLE IF NOT EXISTS sync_items (
   event_id   INTEGER PRIMARY KEY AUTOINCREMENT,      -- the pull cursor
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  item_type  TEXT NOT NULL CHECK (item_type IN ('bookmark','tab','setting','password','autofill')),
+  item_type  TEXT NOT NULL CHECK (item_type IN ('bookmark','tab','setting','password','autofill','readinglist')),
   item_key   TEXT NOT NULL,                          -- client UUID for the object
   version    INTEGER NOT NULL DEFAULT 1,             -- optimistic-concurrency counter
   ciphertext BLOB,                                   -- NULL on tombstones

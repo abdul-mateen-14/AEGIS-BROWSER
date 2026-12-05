@@ -1,0 +1,1355 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -593,105 +593,68 @@
+                 // local encrypted vault instead: the sync completes and the
+                 // credentials stay visible even with a dead native bridge.
+                 String bridgeErrorText = null;
+-                for (PasswordStoreCredential cred : insertsFinal) {
+-                    boolean written = false;
+-                    if (mBridge != null) {
+-                        try {
+-                            mBridge.insertPasswordCredential(cred);
+-                            written = true;
+-                        } catch (Throwable bridgeError) {
+-                            android.util.Log.e("AegisPasswords",
+-                                    "sync merge insert failed; falling back"
+-                                            + " to vault",
+-                                    bridgeError);
+-                        }
+-                    }
+-                    if (!written) {
+-                        if (mVault == null) {
+-                            bridgeErrorText =
+-                                    "insert: no bridge and no vault";
+-                            break;
+-                        }
+-                        try {
+-                            mVault.post(
+-                                    v -> v.put(null,
+-                                            cred.getUrl().getSpec(),
+-                                            cred.getUsername(), null,
+-                                            cred.getPassword(), null),
+-                                    (putResult, putError) -> {
+-                                        if (putError != null) {
+-                                            android.util.Log.e(
+-                                                    "AegisPasswords",
+-                                                    "vault insert failed: "
+-                                                            + putError);
+-                                        }
+-                                    });
+-                        } catch (Throwable vaultError) {
+-                            bridgeErrorText = "insert: " + vaultError;
+-                            break;
+-                        }
+-                    }
+-                }
+-                for (PasswordStoreCredential cred : deletesFinal) {
+-                    boolean removed = false;
+-                    if (mBridge != null) {
+-                        try {
+-                            mBridge.removePasswordCredential(cred);
+-                            removed = true;
+-                        } catch (Throwable bridgeError) {
+-                            android.util.Log.e("AegisPasswords",
+-                                    "sync merge remove failed; falling back"
+-                                            + " to vault",
+-                                    bridgeError);
+-                        }
+-                    }
+-                    if (!removed && mVault != null) {
+-                        try {
+-                            mVault.post(
+-                                    v -> {
+-                                        String spec =
+-                                                cred.getUrl().getSpec();
+-                                        String host =
+-                                                cred.getUrl().getHost();
+-                                        for (AegisPwVault.Entry entry
+-                                                : v.list()) {
+-                                            if (entry.origin != null
+-                                                    && (entry.origin.equals(
+-                                                            spec)
+-                                                    || entry.origin.contains(
+-                                                            host))) {
+-                                                v.remove(entry.id);
+-                                            }
+-                                        }
+-                                        // VaultTask<T>.run returns T - a
+-                                        // block lambda without return is a
+-                                        // javac error (killed build #179).
+-                                        return Boolean.TRUE;
+-                                    },
+-                                    (rmResult, rmError) -> {
+-                                        if (rmError != null) {
+-                                            android.util.Log.e(
+-                                                    "AegisPasswords",
+-                                                    "vault remove failed: "
+-                                                            + rmError);
+-                                        }
+-                                    });
+-                        } catch (Throwable vaultError) {
+-                            android.util.Log.e("AegisPasswords",
+-                                    "vault remove failed: " + vaultError);
+-                        }
+-                    }
+-                }
+-                if (bridgeErrorText != null) {
+-                    if (isAdded()) {
+-                        Toast.makeText(getContext(),
+-                                "Store write failed: " + bridgeErrorText,
+-                                Toast.LENGTH_LONG).show();
+-                        reloadList();
+-                        reloadPasskeys();
+-                    }
+-                    return;
+-                }
++                for (PasswordStoreCredential cred : insertsFinal) {
++                    boolean written = false;
++                    if (mBridge != null) {
++                        try {
++                            mBridge.insertPasswordCredential(cred);
++                            written = true;
++                        } catch (Throwable bridgeError) {
++                            android.util.Log.e("AegisPasswords",
++                                    "sync merge insert failed",
++                                    bridgeError);
++                        }
++                    }
++                    if (!written) {
++                        // AEGIS (patch 209, r183 report): NO vault
++                        // fallback. The vault is the PASSKEY list
++                        // (patch 183); writing passwords there surfaced
++                        // them under "Passkeys". The cursor is rolled
++                        // back below, so the merge retries next sync -
++                        // the credential stays server-side meanwhile.
++                        bridgeErrorText =
++                                "insert: no working store bridge";
++                        break;
++                    }
++                }
++                for (PasswordStoreCredential cred : deletesFinal) {
++                    boolean removed = false;
++                    if (mBridge != null) {
++                        try {
++                            mBridge.removePasswordCredential(cred);
++                            removed = true;
++                        } catch (Throwable bridgeError) {
++                            android.util.Log.e("AegisPasswords",
++                                    "sync merge remove failed",
++                                    bridgeError);
++                        }
++                    }
++                    if (!removed) {
++                        // AEGIS (patch 209): same rule as inserts -
++                        // the vault is passkeys-only now; the rollback
++                        // below makes the next sync retry this delete.
++                        bridgeErrorText =
++                                "remove: no working store bridge";
++                        break;
++                    }
++                }
++                if (bridgeErrorText != null) {
++                    // AEGIS (patch 209): give the pull back. The
++                    // cursor was advanced right after the fetch; a
++                    // merge that could not write must not consume its
++                    // items, or they would vanish from the app and
++                    // only exist on the server.
++                    getSharedPreferences().edit()
++                            .putLong(CURSOR_KEY, cursor).apply();
++                    if (isAdded()) {
++                        Toast.makeText(getContext(),
++                                "Store write failed: " + bridgeErrorText,
++                                Toast.LENGTH_LONG).show();
++                        reloadList();
++                        reloadPasskeys();
++                    }
++                    return;
++                }
+                 if (errorPhase1 != null || mExecutor == null) {
+                     if (isAdded()) {
+                         Toast.makeText(getContext(),
+@@ -231,33 +231,91 @@
+         }
+     }
+ 
+-    private void reloadPasskeys() {
+-        PreferenceCategory list = findCategory(PREF_PASSKEYS);
+-        if (list == null || mVault == null) return;
+-        mVault.post(vault -> vault.list(), (result, error) -> {
+-            if (!isAdded()) return;
+-            list.removeAll();
+-            if (error != null || result == null) {
+-                addRow(list, "Vault unavailable", error, null);
+-                return;
+-            }
+-            if (result.isEmpty()) {
+-                addRow(list, "No passkey entries",
+-                        "Imported passkey backups appear here", null);
+-                return;
+-            }
+-            Context context = getContext() != null ? getContext() : requireContext();
+-            for (AegisPwVault.Entry entry : result) {
+-                Preference row = addRow(list,
+-                        entry.origin.isEmpty() ? "Passkey" : entry.origin,
+-                        entry.username, null);
+-                row.setOnPreferenceClickListener(preference -> {
+-                    showPasskeyDialog(context, entry);
+-                    return true;
+-                });
+-            }
+-        });
+-    }
++    /**
++     * AEGIS (patch 209, r183 report): builds before 209 misfiled synced
++     * passwords into the passkey vault through the patch-205 fallback,
++     * so they showed under "Passkeys" instead of "Passwords". Anything
++     * in the vault WITHOUT a credential id is a password: push it into
++     * the real store and drop the vault copy. LoginDatabase matches on
++     * origin+username, so re-inserting an already-stored credential
++     * updates it instead of duplicating it.
++     */
++    private void migrateVaultPasswords() {
++        if (mVault == null || mBridge == null) return;
++        try {
++            mVault.post(v -> {
++                java.util.List<AegisPwVault.Entry> entries = v.list();
++                return entries;
++            }, (entries, mError) -> {
++                if (mError != null || entries == null || !isAdded())
++                    return;
++                for (AegisPwVault.Entry entry : entries) {
++                    if (entry.credentialId != null
++                            && !entry.credentialId.isEmpty()) continue;
++                    try {
++                        mBridge.insertPasswordCredential(
++                                new PasswordStoreCredential(
++                                        new GURL(entry.origin),
++                                        entry.username, entry.secret));
++                        mVault.post(inner -> {
++                            inner.remove(entry.id);
++                            return Boolean.TRUE;
++                        }, (rmResult, rmError) -> { });
++                    } catch (Throwable migrateError) {
++                        android.util.Log.e("AegisPasswords",
++                                "vault password re-home failed",
++                                migrateError);
++                    }
++                }
++            });
++        } catch (Throwable t) {
++            android.util.Log.e("AegisPasswords",
++                    "vault migration failed", t);
++        }
++    }
++
++    private void reloadPasskeys() {
++        PreferenceCategory list = findCategory(PREF_PASSKEYS);
++        if (list == null || mVault == null) return;
++        mVault.post(vault -> vault.list(), (result, error) -> {
++            if (!isAdded()) return;
++            list.removeAll();
++            // AEGIS (patch 209, r183 report): a vault entry without
++            // a credential id is a PASSWORD that older builds misfiled
++            // here (patch 205 fallback). It is not a passkey - hide it
++            // and let migrateVaultPasswords() re-home it into the
++            // real store, where it belongs to the passwords section.
++            java.util.List<AegisPwVault.Entry> passkeys =
++                    new java.util.ArrayList<>();
++            if (result != null) {
++                for (AegisPwVault.Entry entry : result) {
++                    if (entry.credentialId == null
++                            || entry.credentialId.isEmpty()) continue;
++                    passkeys.add(entry);
++                }
++            }
++            if (error != null || passkeys.isEmpty()) {
++                addRow(list,
++                        error != null ? "Vault unavailable"
++                                : "No passkey entries",
++                        error != null ? error
++                                : "Imported passkey backups appear here",
++                        null);
++                return;
++            }
++            Context context = getContext() != null
++                    ? getContext() : requireContext();
++            for (AegisPwVault.Entry entry : passkeys) {
++                Preference row = addRow(list,
++                        entry.origin.isEmpty() ? "Passkey" : entry.origin,
++                        entry.username, null);
++                row.setOnPreferenceClickListener(preference -> {
++                    showPasskeyDialog(context, entry);
++                    return true;
++                });
++            }
++        });
++    }
+ 
+     private @Nullable PreferenceCategory findCategory(String key) {
+         Preference raw = findPreference(key);
+@@ -177,7 +177,10 @@
+ 
+     // ------------------------------------------------------------ list rows
+ 
+-    private void reloadList() {
++    private void reloadList() {
++        // AEGIS (patch 209): re-home passwords that older builds
++        // misfiled into the passkey vault (see migrateVaultPasswords).
++        migrateVaultPasswords();
+         PreferenceCategory list = findCategory(PREF_LIST);
+         if (list == null || mBridge == null) return;
+         Context context = getContext() != null ? getContext() : requireContext();
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
+@@ -231,7 +231,18 @@
+         wrapKey = (SecretKey) ks.getKey(KEYSTORE_ALIAS, null);
+ 
+         File wrapped = new File(mContext.getFilesDir(), WRAPPED_KEY_FILE);
+-        if (!wrapped.exists()) {
++        if (!wrapped.exists()) {
++            // AEGIS (patch 209, r183 report): a missing wrap file with
++            // an existing vault blob means the Keystore key was lost
++            // (device reset, lockscreen change). Generating a new key
++            // silently bricked the old blob forever - preserve it for
++            // recovery instead.
++            File staleVault = new File(mContext.getFilesDir(), VAULT_FILE);
++            if (staleVault.exists()) {
++                File orphan = new File(mContext.getFilesDir(),
++                        VAULT_FILE + ".orphaned");
++                if (!orphan.exists()) staleVault.renameTo(orphan);
++            }
+             // Fresh data key, wrapped under the Keystore key.
+             byte[] raw = AegisCrypto.randomBytes(32);
+             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -117,9 +117,20 @@
+                 }
+ 
+                 @Override
+-                public void onUrlUpdated(Tab tab) {
+-                    refreshUrl();
+-                }
++                @Override
++                public void onUrlUpdated(Tab tab) {
++                    refreshUrl();
++                    // AEGIS (patch 209, r183 request): Samsung-style
++                    // background playback. Sites like YouTube pause
++                    // through the page Visibility API the moment the
++                    // tab hides; report visible and swallow the
++                    // visibility events so audio keeps playing while
++                    // the browser is backgrounded. Idempotent per page.
++                    if (tab.getWebContents() != null) {
++                        tab.getWebContents().evaluateJavaScript(
++                                BACKGROUND_PLAYBACK_JS, null);
++                    }
++                }
+ 
+                 @Override
+                 public void onPageLoadFinished(Tab tab, GURL url) {
+@@ -93,6 +93,43 @@
+     private boolean mExpanded;
+     private boolean mImeOpen;
+     private @Nullable String mLastBound;
++    /**
++     * AEGIS (patch 209, r183 request): Samsung-style background audio.
++     * Injected on every navigation (onUrlUpdated); hides page
++     * visibility so players keep running when the browser goes to
++     * the background.
++     */
++    private static final String BACKGROUND_PLAYBACK_JS =
++            """
++            (function() {
++              if (window.__aegisBgPlay) return;
++              window.__aegisBgPlay = true;
++              var mk = function(obj, name, val) {
++                try {
++                  Object.defineProperty(obj, name,
++                      {get: function() { return val; },
++                       configurable: true});
++                } catch (e) {}
++              };
++              mk(document, 'hidden', false);
++              mk(document, 'webkitHidden', false);
++              mk(document, 'visibilityState', 'visible');
++              mk(document, 'webkitVisibilityState', 'visible');
++              var orig = EventTarget.prototype.addEventListener;
++              EventTarget.prototype.addEventListener =
++                  function(type, fn, opts) {
++                    if ((this === document || this === window)
++                            && (type === 'visibilitychange'
++                                || type === 'webkitvisibilitychange'
++                                || type === 'freeze')) {
++                      return;
++                    }
++                    return orig.call(this, type, fn, opts);
++                  };
++              try { document.onvisibilitychange = null; } catch (e) {}
++            })();
++            """;
++
+     private @Nullable Tab mObservedTab;
+     /** AEGIS (patch 167): hosts the lookalike warning already fired for. */
+     private final java.util.HashSet<String> mWarnedLookalikes =
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+@@ -187,7 +187,30 @@
+         EditText passphraseField = AegisGlassUi.glassInput(context, "Password");
+         passphraseField.setInputType(
+                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+-        layout.addView(passphraseField);
++        layout.addView(passphraseField);
++
++        // AEGIS (patch 209, r183 request): per-dataset sync options
++        // live in the account dialog itself - untick a dataset and the
++        // engine skips it on pull and push (AegisBookmarksSync reads
++        // the same persisted switches).
++        android.widget.CheckBox bookmarksToggle =
++                new android.widget.CheckBox(context);
++        bookmarksToggle.setText("Sync bookmarks");
++        bookmarksToggle.setChecked(
++                AegisBookmarksSync.isBookmarksEnabled(context));
++        bookmarksToggle.setOnCheckedChangeListener((b, checked) ->
++                AegisBookmarksSync.setBookmarksEnabled(context, checked));
++        bookmarksToggle.setPadding(0, pad / 3, 0, 0);
++        layout.addView(bookmarksToggle);
++        android.widget.CheckBox readingToggle =
++                new android.widget.CheckBox(context);
++        readingToggle.setText("Sync reading list");
++        readingToggle.setChecked(
++                AegisBookmarksSync.isReadingListEnabled(context));
++        readingToggle.setOnCheckedChangeListener((b, checked) ->
++                AegisBookmarksSync.setReadingListEnabled(context, checked));
++        readingToggle.setPadding(0, pad / 3, 0, 0);
++        layout.addView(readingToggle);
+ 
+         final AlertDialog dialog = new AlertDialog.Builder(context)
+                 .setTitle("Aegis ID")
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -1,312 +1,355 @@
+-package org.chromium.chrome.browser.aegis;
+-
+-import android.content.Context;
+-import android.content.SharedPreferences;
+-import android.os.Handler;
+-import android.os.Looper;
+-
+-import org.chromium.chrome.browser.aegis.sync.AegisSyncClient;
+-import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+-import org.chromium.chrome.browser.profiles.ProfileManager;
+-import org.chromium.components.bookmarks.BookmarkId;
+-import org.chromium.components.bookmarks.BookmarkItem;
+-import org.chromium.url.GURL;
+-
+-import org.json.JSONArray;
+-import org.json.JSONObject;
+-
+-import java.util.ArrayList;
+-import java.util.HashMap;
+-import java.util.List;
+-import java.util.Map;
+-
+-/**
+- * AEGIS (patch 208): bookmarks + reading list sync over the Aegis ID
+- * account. Mirrors the password sync cycle (AegisPasswordsSettings):
+- * a cursor-based pull applies remote changes to the native BookmarkModel,
+- * then a local snapshot diff pushes adds, edits and removes.
+- *
+- * Wire types: "bookmark" (url bookmarks + folders) and "readinglist"
+- * (reading list entries, which are bookmark nodes in Chromium 156).
+- * Item key = the node GUID. Payload fields: title, url, folder, reading,
+- * parent (guid). Threading: HTTP runs on a single-thread executor; every
+- * BookmarkModel call runs on the main thread (the native bridge requires
+- * it). Echoes of our own pushes come back through pull and are no-ops
+- * here: identical content is never re-applied.
+- */
+-public class AegisBookmarksSync {
+-    public interface Callback {
+-        void onResult(boolean ok, String summary);
+-    }
+-
+-    private static final String PREFS = "aegis_bm_sync_prefs";
+-    private static final String CURSOR_KEY = "aegis_bm_sync_cursor";
+-    private static final String VERSIONS_KEY = "aegis_bm_sync_versions";
+-    private static final String SNAPSHOT_KEY = "aegis_bm_sync_snapshot";
+-
+-    private static final java.util.concurrent.ExecutorService sExecutor =
+-            java.util.concurrent.Executors.newSingleThreadExecutor();
+-    private static final Handler sMain = new Handler(Looper.getMainLooper());
+-
+-    /** Runs one full sync cycle: pull remote, apply, push local diffs. */
+-    public static void run(Context context, Callback cb) {
+-        final Context app = context.getApplicationContext();
+-        AegisIdManager idm = AegisIdManager.getInstance(app);
+-        if (!idm.isSignedIn() || !idm.hasVaultKey()) {
+-            cb.onResult(false, "Sign in to Aegis ID first");
+-            return;
+-        }
+-        sExecutor.execute(() -> cycle(app, idm, cb));
+-    }
+-
+-    private static SharedPreferences prefs(Context c) {
+-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+-    }
+-
+-    private static void cycle(Context c, AegisIdManager idm, Callback cb) {
+-        Map<String, Long> versions = readVersions(c);
+-        List<AegisSyncClient.SyncItem> items = new ArrayList<>();
+-        long cursor = prefs(c).getLong(CURSOR_KEY, 0);
+-        long next = cursor;
+-        try {
+-            AegisSyncClient client = idm.syncClient();
+-            AegisSyncClient.PullResult result =
+-                    client.pull(cursor, java.util.Arrays.asList("bookmark", "readinglist"));
+-            items.addAll(result.items);
+-            if (result.page != null) {
+-                next = result.page.optLong("next_cursor", cursor);
+-            }
+-        } catch (Exception pullError) {
+-            sMain.post(() -> cb.onResult(false, "Sync failed: " + pullError.getMessage()));
+-            return;
+-        }
+-        final long nextCursor = next;
+-        sMain.post(() -> {
+-            String summary;
+-            try {
+-                applyRemote(c, items, versions);
+-                summary = null;
+-            } catch (Exception applyError) {
+-                summary = "Sync failed: " + applyError.getMessage();
+-            }
+-            final String applySummary = summary;
+-            if (applySummary != null) {
+-                sExecutor.execute(() -> cb.onResult(false, applySummary));
+-                return;
+-            }
+-            Map<String, String> local;
+-            try {
+-                local = snapshotLocal();
+-            } catch (Exception modelError) {
+-                final String m = "Sync failed: " + modelError.getMessage();
+-                sExecutor.execute(() -> cb.onResult(false, m));
+-                return;
+-            }
+-            sExecutor.execute(() -> {
+-                try {
+-                    AegisSyncClient client = idm.syncClient();
+-                    int pushed = push(c, client, local, versions);
+-                    prefs(c).edit().putLong(CURSOR_KEY, nextCursor).apply();
+-                    cb.onResult(true, "Synced - " + pushed + " local change(s) pushed");
+-                } catch (Exception pushError) {
+-                    cb.onResult(false, "Sync failed: " + pushError.getMessage());
+-                }
+-            });
+-        });
+-    }
+-
+-    // ----------------------------------------------------------------- pull
+-
+-    /** Applies pulled items to the BookmarkModel. Main thread only. */
+-    private static void applyRemote(Context c, List<AegisSyncClient.SyncItem> items,
+-            Map<String, Long> versions) {
+-        BookmarkModel model = BookmarkModel.getForProfile(
+-                ProfileManager.getLastUsedRegularProfile());
+-        if (model == null) throw new IllegalStateException("no bookmark model");
+-        Map<String, BookmarkId> byGuid = new HashMap<>();
+-        collect(model, model.getRootFolderId(), byGuid);
+-        for (AegisSyncClient.SyncItem item : items) {
+-            versions.put(item.key, item.version);
+-            BookmarkId at = byGuid.get(item.key);
+-            if (item.deleted) {
+-                if (at != null) model.deleteBookmark(at);
+-                byGuid.remove(item.key);
+-                continue;
+-            }
+-            JSONObject p = item.plaintext;
+-            if (p == null) continue;
+-            String title = p.optString("title");
+-            boolean folder = p.optBoolean("folder");
+-            String url = p.optString("url");
+-            String parentGuid = p.optString("parent");
+-            if (at != null) {
+-                BookmarkItem bi = model.getBookmarkById(at);
+-                if (bi == null) continue;
+-                if (!folder && !url.isEmpty() && bi.getUrl() != null
+-                        && !url.equals(bi.getUrl().getSpec())) {
+-                    model.setBookmarkUrl(at, new GURL(url));
+-                }
+-                if (!title.isEmpty() && !title.equals(bi.getTitle())) {
+-                    model.setBookmarkTitle(at, title);
+-                }
+-                continue;
+-            }
+-            BookmarkId parentId = byGuid.get(parentGuid);
+-            if (parentId == null || !model.doesBookmarkExist(parentId)
+-                    || !model.isFolderVisible(parentId)) {
+-                parentId = model.getMobileFolderId();
+-            }
+-            BookmarkId added;
+-            if (folder) {
+-                added = model.addFolder(parentId, model.getChildCount(parentId), title);
+-            } else if ("readinglist".equals(item.type)) {
+-                added = model.addToDefaultReadingList(title, new GURL(url));
+-            } else {
+-                added = model.addBookmark(parentId, model.getChildCount(parentId),
+-                        title, new GURL(url));
+-            }
+-            if (added != null) byGuid.put(item.key, added);
+-        }
+-        writeVersions(c, versions);
+-    }
+-
+-    /** Depth-first collection of guid -\> id. Main thread only. */
+-    private static void collect(BookmarkModel model, BookmarkId id,
+-            Map<String, BookmarkId> out) {
+-        BookmarkItem bi = model.getBookmarkById(id);
+-        if (bi != null && bi.getGuid() != null && !bi.getGuid().isEmpty()) {
+-            out.put(bi.getGuid(), id);
+-        }
+-        for (BookmarkId child : model.getChildIds(id)) {
+-            collect(model, child, out);
+-        }
+-    }
+-
+-    // ----------------------------------------------------------------- push
+-
+-    /** Diffs the local snapshot against the last pushed one. Main thread
+-     *  for the snapshot; the HTTP push itself runs on the executor. */
+-    private static Map<String, String> snapshotLocal() {
+-        BookmarkModel model = BookmarkModel.getForProfile(
+-                ProfileManager.getLastUsedRegularProfile());
+-        if (model == null) throw new IllegalStateException("no bookmark model");
+-        Map<String, String> out = new HashMap<>();
+-        BookmarkId rlRoot = model.getLocalOrSyncableReadingListFolder();
+-        BookmarkId mobile = model.getMobileFolderId();
+-        BookmarkId other = model.getOtherFolderId();
+-        BookmarkId desktop = model.getDesktopFolderId();
+-        if (mobile != null) walk(model, mobile, null, false, out);
+-        if (other != null) walk(model, other, null, false, out);
+-        if (desktop != null) walk(model, desktop, null, false, out);
+-        if (rlRoot != null) walk(model, rlRoot, null, true, out);
+-        return out;
+-    }
+-
+-    private static void walk(BookmarkModel model, BookmarkId id, String parentGuid,
+-            boolean reading, Map<String, String> out) {
+-        BookmarkItem bi = model.getBookmarkById(id);
+-        if (bi == null) return;
+-        String guid = bi.getGuid();
+-        if (guid == null || guid.isEmpty()) return;
+-        if (parentGuid != null) {
+-            try {
+-                JSONObject p = new JSONObject();
+-                p.put("title", bi.getTitle() == null ? "" : bi.getTitle());
+-                p.put("url", bi.getUrl() == null ? "" : bi.getUrl().getSpec());
+-                p.put("folder", bi.isFolder());
+-                p.put("reading", reading);
+-                p.put("parent", parentGuid);
+-                out.put(guid, p.toString());
+-            } catch (Exception jsonError) {
+-                return;
+-            }
+-        }
+-        boolean childReading = reading || isReadingListRoot(model, id);
+-        for (BookmarkId child : model.getChildIds(id)) {
+-            walk(model, child, guid, childReading, out);
+-        }
+-    }
+-
+-    private static boolean isReadingListRoot(BookmarkModel model, BookmarkId id) {
+-        BookmarkId rl = model.getDefaultReadingListFolder();
+-        return rl != null && rl.equals(id);
+-    }
+-
+-    /** HTTP push of the local diff. Executor thread. */
+-    private static int push(Context c, AegisSyncClient client,
+-            Map<String, String> local, Map<String, Long> versions) throws Exception {
+-        JSONObject last = new JSONObject(prefs(c).getString(SNAPSHOT_KEY, "{}"));
+-        List<AegisSyncClient.Change> changes = new ArrayList<>();
+-        for (Map.Entry<String, String> e : local.entrySet()) {
+-            if (e.getValue().equals(last.optString(e.getKey()))) continue;
+-            JSONObject p = new JSONObject(e.getValue());
+-            String type = p.optBoolean("reading") ? "readinglist" : "bookmark";
+-            long base = versions.containsKey(e.getKey())
+-                    ? versions.get(e.getKey()) : 0L;
+-            changes.add(new AegisSyncClient.Change(type, e.getKey(), base, false, p));
+-            versions.put(e.getKey(), base + 1);
+-        }
+-        JSONArray names = last.names();
+-        if (names != null) {
+-            for (int i = 0; i < names.length(); i++) {
+-                String guid = names.optString(i);
+-                if (local.containsKey(guid)) continue;
+-                long base = versions.containsKey(guid) ? versions.get(guid) : 0L;
+-                boolean reading = new JSONObject(last.optString(guid))
+-                        .optBoolean("reading");
+-                changes.add(AegisSyncClient.Change.deletion(
+-                        reading ? "readinglist" : "bookmark", guid, base));
+-                versions.put(guid, base + 1);
+-            }
+-        }
+-        if (!changes.isEmpty()) client.push(changes);
+-        StringBuilder snap = new StringBuilder("{");
+-        boolean first = true;
+-        for (Map.Entry<String, String> e : local.entrySet()) {
+-            if (!first) snap.append(',');
+-            first = false;
+-            snap.append(JSONObject.quote(e.getKey())).append(':')
+-                    .append(JSONObject.quote(e.getValue()));
+-        }
+-        snap.append('}');
+-        prefs(c).edit()
+-                .putString(SNAPSHOT_KEY, snap.toString())
+-                .putString(VERSIONS_KEY, versionsJson(versions))
+-                .apply();
+-        return changes.size();
+-    }
+-
+-    // ------------------------------------------------------- version store
+-
+-    private static Map<String, Long> readVersions(Context c) {
+-        Map<String, Long> out = new HashMap<>();
+-        try {
+-            JSONObject o = new JSONObject(prefs(c).getString(VERSIONS_KEY, "{}"));
+-            JSONArray names = o.names();
+-            if (names != null) {
+-                for (int i = 0; i < names.length(); i++) {
+-                    out.put(names.optString(i), o.optLong(names.optString(i)));
+-                }
+-            }
+-        } catch (Exception bad) {
+-            // start fresh
+-        }
+-        return out;
+-    }
+-
+-    private static String versionsJson(Map<String, Long> versions) {
+-        JSONObject o = new JSONObject();
+-        for (Map.Entry<String, Long> e : versions.entrySet()) {
+-            try {
+-                o.put(e.getKey(), e.getValue().longValue());
+-            } catch (Exception bad) {
+-                // skip one key rather than fail the cycle
+-            }
+-        }
+-        return o.toString();
+-    }
+-
+-    private static void writeVersions(Context c, Map<String, Long> versions) {
+-        prefs(c).edit().putString(VERSIONS_KEY, versionsJson(versions)).apply();
+-    }
+-}
++package org.chromium.chrome.browser.aegis;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++
++import org.chromium.chrome.browser.aegis.sync.AegisSyncClient;
++import org.chromium.chrome.browser.bookmarks.BookmarkModel;
++import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.components.bookmarks.BookmarkId;
++import org.chromium.components.bookmarks.BookmarkItem;
++import org.chromium.url.GURL;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * AEGIS (patch 208): bookmarks + reading list sync over the Aegis ID
++ * account. Mirrors the password sync cycle (AegisPasswordsSettings):
++ * a cursor-based pull applies remote changes to the native BookmarkModel,
++ * then a local snapshot diff pushes adds, edits and removes.
++ *
++ * Wire types: "bookmark" (url bookmarks + folders) and "readinglist"
++ * (reading list entries, which are bookmark nodes in Chromium 156).
++ * Item key = the node GUID. Payload fields: title, url, folder, reading,
++ * parent (guid). Threading: HTTP runs on a single-thread executor; every
++ * BookmarkModel call runs on the main thread (the native bridge requires
++ * it). Echoes of our own pushes come back through pull and are no-ops
++ * here: identical content is never re-applied.
++ */
++public class AegisBookmarksSync {
++    public interface Callback {
++        void onResult(boolean ok, String summary);
++    }
++
++    private static final String PREFS = "aegis_bm_sync_prefs";
++    private static final String CURSOR_KEY = "aegis_bm_sync_cursor";
++    private static final String VERSIONS_KEY = "aegis_bm_sync_versions";
++    private static final String SNAPSHOT_KEY = "aegis_bm_sync_snapshot";
++
++    private static final java.util.concurrent.ExecutorService sExecutor =
++            java.util.concurrent.Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    /** Runs one full sync cycle: pull remote, apply, push local diffs. */
++    public static void run(Context context, Callback cb) {
++        final Context app = context.getApplicationContext();
++        AegisIdManager idm = AegisIdManager.getInstance(app);
++        if (!idm.isSignedIn() || !idm.hasVaultKey()) {
++            cb.onResult(false, "Sign in to Aegis ID first");
++            return;
++        }
++        sExecutor.execute(() -> cycle(app, idm, cb));
++    }
++
++    private static SharedPreferences prefs(Context c) {
++        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++    }
++
++    // AEGIS (patch 209, r183 request): per-dataset sync switches,
++    // persisted locally; the account dialog exposes them and the
++    // engine obeys on both pull and push.
++    private static final String KEY_BOOKMARKS = "aegis_sync_bookmarks";
++    private static final String KEY_READING = "aegis_sync_readinglist";
++
++    public static boolean isBookmarksEnabled(Context c) {
++        return prefs(c).getBoolean(KEY_BOOKMARKS, true);
++    }
++
++    public static void setBookmarksEnabled(Context c, boolean on) {
++        prefs(c).edit().putBoolean(KEY_BOOKMARKS, on).apply();
++    }
++
++    public static boolean isReadingListEnabled(Context c) {
++        return prefs(c).getBoolean(KEY_READING, true);
++    }
++
++    public static void setReadingListEnabled(Context c, boolean on) {
++        prefs(c).edit().putBoolean(KEY_READING, on).apply();
++    }
++
++    private static List<String> enabledTypes(Context c) {
++        List<String> types = new ArrayList<>();
++        if (isBookmarksEnabled(c)) types.add("bookmark");
++        if (isReadingListEnabled(c)) types.add("readinglist");
++        return types;
++    }
++
++    private static void cycle(Context c, AegisIdManager idm, Callback cb) {
++        Map<String, Long> versions = readVersions(c);
++        List<AegisSyncClient.SyncItem> items = new ArrayList<>();
++        long cursor = prefs(c).getLong(CURSOR_KEY, 0);
++        long next = cursor;
++        try {
++            AegisSyncClient client = idm.syncClient();
++            // AEGIS (patch 209): only pull the enabled datasets.
++            List<String> types = enabledTypes(c);
++            if (types.isEmpty()) {
++                sMain.post(() -> cb.onResult(true,
++                        "Sync options: bookmarks and reading list"
++                                + " are both switched off"));
++                return;
++            }
++            AegisSyncClient.PullResult result =
++                    client.pull(cursor, types);
++            items.addAll(result.items);
++            if (result.page != null) {
++                next = result.page.optLong("next_cursor", cursor);
++            }
++        } catch (Exception pullError) {
++            sMain.post(() -> cb.onResult(false, "Sync failed: " + pullError.getMessage()));
++            return;
++        }
++        final long nextCursor = next;
++        sMain.post(() -> {
++            String summary;
++            try {
++                applyRemote(c, items, versions);
++                summary = null;
++            } catch (Exception applyError) {
++                summary = "Sync failed: " + applyError.getMessage();
++            }
++            final String applySummary = summary;
++            if (applySummary != null) {
++                sExecutor.execute(() -> cb.onResult(false, applySummary));
++                return;
++            }
++            Map<String, String> local;
++            try {
++                local = snapshotLocal();
++            } catch (Exception modelError) {
++                final String m = "Sync failed: " + modelError.getMessage();
++                sExecutor.execute(() -> cb.onResult(false, m));
++                return;
++            }
++            sExecutor.execute(() -> {
++                try {
++                    AegisSyncClient client = idm.syncClient();
++                    int pushed = push(c, client, local, versions);
++                    prefs(c).edit().putLong(CURSOR_KEY, nextCursor).apply();
++                    cb.onResult(true, "Synced - " + pushed + " local change(s) pushed");
++                } catch (Exception pushError) {
++                    cb.onResult(false, "Sync failed: " + pushError.getMessage());
++                }
++            });
++        });
++    }
++
++    // ----------------------------------------------------------------- pull
++
++    /** Applies pulled items to the BookmarkModel. Main thread only. */
++    private static void applyRemote(Context c, List<AegisSyncClient.SyncItem> items,
++            Map<String, Long> versions) {
++        BookmarkModel model = BookmarkModel.getForProfile(
++                ProfileManager.getLastUsedRegularProfile());
++        if (model == null) throw new IllegalStateException("no bookmark model");
++        Map<String, BookmarkId> byGuid = new HashMap<>();
++        collect(model, model.getRootFolderId(), byGuid);
++        for (AegisSyncClient.SyncItem item : items) {
++            versions.put(item.key, item.version);
++            BookmarkId at = byGuid.get(item.key);
++            if (item.deleted) {
++                if (at != null) model.deleteBookmark(at);
++                byGuid.remove(item.key);
++                continue;
++            }
++            JSONObject p = item.plaintext;
++            if (p == null) continue;
++            String title = p.optString("title");
++            boolean folder = p.optBoolean("folder");
++            String url = p.optString("url");
++            String parentGuid = p.optString("parent");
++            if (at != null) {
++                BookmarkItem bi = model.getBookmarkById(at);
++                if (bi == null) continue;
++                if (!folder && !url.isEmpty() && bi.getUrl() != null
++                        && !url.equals(bi.getUrl().getSpec())) {
++                    model.setBookmarkUrl(at, new GURL(url));
++                }
++                if (!title.isEmpty() && !title.equals(bi.getTitle())) {
++                    model.setBookmarkTitle(at, title);
++                }
++                continue;
++            }
++            BookmarkId parentId = byGuid.get(parentGuid);
++            if (parentId == null || !model.doesBookmarkExist(parentId)
++                    || !model.isFolderVisible(parentId)) {
++                parentId = model.getMobileFolderId();
++            }
++            BookmarkId added;
++            if (folder) {
++                added = model.addFolder(parentId, model.getChildCount(parentId), title);
++            } else if ("readinglist".equals(item.type)) {
++                added = model.addToDefaultReadingList(title, new GURL(url));
++            } else {
++                added = model.addBookmark(parentId, model.getChildCount(parentId),
++                        title, new GURL(url));
++            }
++            if (added != null) byGuid.put(item.key, added);
++        }
++        writeVersions(c, versions);
++    }
++
++    /** Depth-first collection of guid -\> id. Main thread only. */
++    private static void collect(BookmarkModel model, BookmarkId id,
++            Map<String, BookmarkId> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi != null && bi.getGuid() != null && !bi.getGuid().isEmpty()) {
++            out.put(bi.getGuid(), id);
++        }
++        for (BookmarkId child : model.getChildIds(id)) {
++            collect(model, child, out);
++        }
++    }
++
++    // ----------------------------------------------------------------- push
++
++    /** Diffs the local snapshot against the last pushed one. Main thread
++     *  for the snapshot; the HTTP push itself runs on the executor. */
++    private static Map<String, String> snapshotLocal() {
++        BookmarkModel model = BookmarkModel.getForProfile(
++                ProfileManager.getLastUsedRegularProfile());
++        if (model == null) throw new IllegalStateException("no bookmark model");
++        Map<String, String> out = new HashMap<>();
++        BookmarkId rlRoot = model.getLocalOrSyncableReadingListFolder();
++        BookmarkId mobile = model.getMobileFolderId();
++        BookmarkId other = model.getOtherFolderId();
++        BookmarkId desktop = model.getDesktopFolderId();
++        if (mobile != null) walk(model, mobile, null, false, out);
++        if (other != null) walk(model, other, null, false, out);
++        if (desktop != null) walk(model, desktop, null, false, out);
++        if (rlRoot != null) walk(model, rlRoot, null, true, out);
++        return out;
++    }
++
++    private static void walk(BookmarkModel model, BookmarkId id, String parentGuid,
++            boolean reading, Map<String, String> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi == null) return;
++        String guid = bi.getGuid();
++        if (guid == null || guid.isEmpty()) return;
++        if (parentGuid != null) {
++            try {
++                JSONObject p = new JSONObject();
++                p.put("title", bi.getTitle() == null ? "" : bi.getTitle());
++                p.put("url", bi.getUrl() == null ? "" : bi.getUrl().getSpec());
++                p.put("folder", bi.isFolder());
++                p.put("reading", reading);
++                p.put("parent", parentGuid);
++                out.put(guid, p.toString());
++            } catch (Exception jsonError) {
++                return;
++            }
++        }
++        boolean childReading = reading || isReadingListRoot(model, id);
++        for (BookmarkId child : model.getChildIds(id)) {
++            walk(model, child, guid, childReading, out);
++        }
++    }
++
++    private static boolean isReadingListRoot(BookmarkModel model, BookmarkId id) {
++        BookmarkId rl = model.getDefaultReadingListFolder();
++        return rl != null && rl.equals(id);
++    }
++
++    /** HTTP push of the local diff. Executor thread. */
++    private static int push(Context c, AegisSyncClient client,
++            Map<String, String> local, Map<String, Long> versions) throws Exception {
++        JSONObject last = new JSONObject(prefs(c).getString(SNAPSHOT_KEY, "{}"));
++        // AEGIS (patch 209): never push a dataset the user switched off;
++        // its items stay local-only until the switch is back on.
++        boolean wantBm = isBookmarksEnabled(c);
++        boolean wantRl = isReadingListEnabled(c);
++        List<AegisSyncClient.Change> changes = new ArrayList<>();
++        for (Map.Entry<String, String> e : local.entrySet()) {
++            if (e.getValue().equals(last.optString(e.getKey()))) continue;
++            JSONObject p = new JSONObject(e.getValue());
++            String type = p.optBoolean("reading") ? "readinglist" : "bookmark";
++            if (type.equals("readinglist") ? !wantRl : !wantBm) continue;
++            long base = versions.containsKey(e.getKey())
++                    ? versions.get(e.getKey()) : 0L;
++            changes.add(new AegisSyncClient.Change(type, e.getKey(), base, false, p));
++            versions.put(e.getKey(), base + 1);
++        }
++        JSONArray names = last.names();
++        if (names != null) {
++            for (int i = 0; i < names.length(); i++) {
++                String guid = names.optString(i);
++                if (local.containsKey(guid)) continue;
++                long base = versions.containsKey(guid) ? versions.get(guid) : 0L;
++                boolean reading = new JSONObject(last.optString(guid))
++                        .optBoolean("reading");
++                if (reading ? !wantRl : !wantBm) continue;
++                changes.add(AegisSyncClient.Change.deletion(
++                        reading ? "readinglist" : "bookmark", guid, base));
++                versions.put(guid, base + 1);
++            }
++        }
++        if (!changes.isEmpty()) client.push(changes);
++        StringBuilder snap = new StringBuilder("{");
++        boolean first = true;
++        for (Map.Entry<String, String> e : local.entrySet()) {
++            if (!first) snap.append(',');
++            first = false;
++            snap.append(JSONObject.quote(e.getKey())).append(':')
++                    .append(JSONObject.quote(e.getValue()));
++        }
++        snap.append('}');
++        prefs(c).edit()
++                .putString(SNAPSHOT_KEY, snap.toString())
++                .putString(VERSIONS_KEY, versionsJson(versions))
++                .apply();
++        return changes.size();
++    }
++
++    // ------------------------------------------------------- version store
++
++    private static Map<String, Long> readVersions(Context c) {
++        Map<String, Long> out = new HashMap<>();
++        try {
++            JSONObject o = new JSONObject(prefs(c).getString(VERSIONS_KEY, "{}"));
++            JSONArray names = o.names();
++            if (names != null) {
++                for (int i = 0; i < names.length(); i++) {
++                    out.put(names.optString(i), o.optLong(names.optString(i)));
++                }
++            }
++        } catch (Exception bad) {
++            // start fresh
++        }
++        return out;
++    }
++
++    private static String versionsJson(Map<String, Long> versions) {
++        JSONObject o = new JSONObject();
++        for (Map.Entry<String, Long> e : versions.entrySet()) {
++            try {
++                o.put(e.getKey(), e.getValue().longValue());
++            } catch (Exception bad) {
++                // skip one key rather than fail the cycle
++            }
++        }
++        return o.toString();
++    }
++
++    private static void writeVersions(Context c, Map<String, Long> versions) {
++        prefs(c).edit().putString(VERSIONS_KEY, versionsJson(versions)).apply();
++    }
++}
+
+diff --git a/components/neterror/resources/neterror.html b/components/neterror/resources/neterror.html
+--- a/components/neterror/resources/neterror.html
++++ b/components/neterror/resources/neterror.html
+@@ -1,151 +1,93 @@
+-<!doctype html>
+-<html dir="$i18n{textdirection}" lang="$i18n{language}">
+-<head>
+-  <meta charset="utf-8">
+-  <meta name="color-scheme" content="light dark">
+-  <meta name="theme-color" content="#fff">
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0,
+-                                 maximum-scale=1.0, user-scalable=no">
+-  <title>$i18n{title}</title>
+-  <link rel="stylesheet" href="../../../components/security_interstitials/core/common/resources/interstitial_core.css">
+-  <link rel="stylesheet" href="../../../components/security_interstitials/core/common/resources/interstitial_common.css">
+-  <link rel="stylesheet" href="neterror.css">
+-<if expr="not optimize_webui">
+-  <script src="%ROOT_GEN_DIR%/components/neterror/resources/bundled/neterror.rollup.js"></script>
+-</if>
+-<if expr="optimize_webui">
+-  <script src="%ROOT_GEN_DIR%/components/neterror/resources/minified/neterror.rollup.js"></script>
+-</if>
+-</head>
+-<body class="neterror" style="font-family: $i18n{fontfamily}; font-size: $i18n{fontsize}">
+-  <div id="content"></div>
+-  <div id="offline-resources">
+-    <img id="offline-resources-1x" src="images/default_100_percent/offline/100-offline-sprite.png">
+-    <img id="offline-resources-2x" src="images/default_200_percent/offline/200-offline-sprite.png">
+-    <template id="audio-resources">
+-      <audio id="offline-sound-press" src="sounds/button-press.mp3"></audio>
+-      <audio id="offline-sound-hit" src="sounds/hit.mp3"></audio>
+-      <audio id="offline-sound-reached" src="sounds/score-reached.mp3"></audio>
+-    </template>
+-  </div>
+-  <div id="aegis-offline">
+-    <svg viewBox="0 0 96 100" width="72" height="75" aria-hidden="true">
+-      <path class="aegis-mark" d="M54.44,0.10 L64.37,20.40 L41.52,65.23 L38.01,72.65 L17.55,72.65 Z"/>
+-      <path class="aegis-mark" d="M62.25,31.06 L52.12,50.99 L73.31,95.50 L74.97,99.27 L75.36,100.07 L90.13,100.07 L94.64,97.55 Z"/>
+-      <path class="aegis-mark" d="M8.68,75.63 L60.46,75.63 L68.61,92.78 L0.07,92.78 Z"/>
+-    </svg>
+-    <h1>You're offline</h1>
+-    <p class="aegis-sub">No internet connection. Aegis will pick up right
+-      where you left off once you're back online.</p>
+-    <button id="aegis-retry">Try again</button>
+-    <div class="aegis-foot">AEGIS &middot; private by default</div>
+-  </div>
+-  <style>
+-    #aegis-offline {
+-      position: fixed; inset: 0; z-index: 2147483647;
+-      background: linear-gradient(160deg, #131418 0%, #0B0B0D 70%);
+-      display: flex; flex-direction: column; align-items: center;
+-      justify-content: center; text-align: center; padding: 24px;
+-      font-family: 'Segoe UI', Roboto, sans-serif; color: #E8EAF2;
+-      cursor: default;
+-    }
+-    .aegis-mark { fill: currentColor; }
+-    @media (prefers-color-scheme: light) {
+-      #aegis-offline {
+-        background: linear-gradient(160deg, #FFFFFF 0%, #EEF1F6 70%);
+-        color: #101114;
+-      }
+-      #aegis-offline .aegis-sub { color: #5E616B; }
+-      #aegis-offline #aegis-retry {
+-        background: rgba(16,17,20,0.06); color: #101114;
+-        border-color: rgba(16,17,20,0.35);
+-      }
+-      #aegis-offline .aegis-foot { color: #9AA0AB; }
+-    }
+-    #aegis-offline h1 {
+-      font-size: clamp(1.5rem, 6vw, 2.2rem); font-weight: 600;
+-      margin: 20px 0 8px; letter-spacing: 0.2px;
+-    }
+-    #aegis-offline .aegis-sub {
+-      font-size: clamp(0.9rem, 3.5vw, 1.05rem); color: #A9ADB8;
+-      max-width: 34em; margin: 0 0 28px; line-height: 1.5;
+-    }
+-    #aegis-offline #aegis-retry {
+-      background: rgba(232,234,242,0.08); color: #E8EAF2;
+-      border: 1px solid rgba(232,234,242,0.35); border-radius: 24px;
+-      padding: 12px 40px; font-size: 1rem; cursor: pointer;
+-    }
+-    #aegis-offline #aegis-retry:active { background: rgba(232,234,242,0.18); }
+-    #aegis-offline .aegis-foot {
+-      position: absolute; bottom: 18px; font-size: 0.72rem;
+-      letter-spacing: 2px; color: #5E616B;
+-    }
+-    body.neterror > #content, body.neterror > #offline-resources {
+-      display: none !important;
+-    }
+-  </style>
+-  <script>
+-    document.getElementById('aegis-retry').addEventListener('click',
+-        function () { location.reload(); });
+-  </script>
+-<style>
+-  /* AEGIS (patch 189, r145 report): patch 179's offline hero covered every
+-     net error - even site-side failures said "You're offline". Upstream
+-     neterror.js tags html.offline only for errors that really are
+-     connectivity failures, so the hero rides that class: hidden by
+-     default, shown only while offline. Other errors keep the standard
+-     page with the true reason. Later-in-document rules win the cascade. */
+-  #aegis-offline { display: none; }
+-  html.offline #aegis-offline { display: flex; }
+-  body.neterror > #content { display: revert !important; }
+-  /* AEGIS (wave 196): the dino game is gone for good - the sprite
+-     sheet stays hidden on every error page (189's display:revert
+-     used to leak it), and the sweep below removes any canvas the
+-     rollup still creates. */
+-  body.neterror > #offline-resources,
+-  html.offline body.neterror > #offline-resources { display: none !important; }
+-  html.offline body.neterror > #content { display: none !important; }
+-</style>
+-<style>
+-  /* AEGIS (wave 196): brand the plain (non-offline) error pages
+-     like the offline hero - quiet dark surfaces, light-scheme
+-     variant below. */
+-  body.neterror {
+-    font-family: 'Segoe UI', Roboto, sans-serif;
+-    background: linear-gradient(160deg, #131418 0%, #0B0B0D 70%);
+-    color: #E8EAF2;
+-  }
+-  body.neterror h1 { font-size: clamp(1.4rem, 6vw, 2.1rem); font-weight: 600; letter-spacing: 0.2px; }
+-  body.neterror p { color: #A9ADB8; }
+-  body.neterror .error-code { color: #6B7080; }
+-  body.neterror button {
+-    background: rgba(232,234,242,0.08); color: #E8EAF2;
+-    border: 1px solid rgba(232,234,242,0.35); border-radius: 24px;
+-    padding: 10px 34px; font-size: 1rem; cursor: pointer;
+-  }
+-  @media (prefers-color-scheme: light) {
+-    body.neterror { background: linear-gradient(160deg, #FFFFFF 0%, #EEF1F6 70%); color: #101114; }
+-    body.neterror p { color: #5E616B; }
+-    body.neterror .error-code { color: #9AA0AB; }
+-    body.neterror button { background: rgba(16,17,20,0.06); color: #101114; border-color: rgba(16,17,20,0.35); }
+-  }
+-</style>
+-<script>
+-  // AEGIS (wave 196): sweep away any canvas the offline game tries
+-  // to create - the dino is removed from Aegis entirely.
+-  (function () {
+-    var sweep = function (n) {
+-      if (n && n.tagName === 'CANVAS' && n.parentNode) n.parentNode.removeChild(n);
+-    };
+-    var obs = new MutationObserver(function (muts) {
+-      for (var i = 0; i < muts.length; i++) {
+-        for (var j = 0; j < muts[i].addedNodes.length; j++) sweep(muts[i].addedNodes[j]);
+-      }
+-      var all = document.querySelectorAll('canvas');
+-      for (var k = 0; k < all.length; k++) sweep(all[k]);
+-    });
+-    obs.observe(document.documentElement, {childList: true, subtree: true});
+-  })();
+-</script>
+-</body>
+-</html>
++<!doctype html>
++<html dir="$i18n{textdirection}" lang="$i18n{language}">
++<head>
++  <meta charset="utf-8">
++  <meta name="color-scheme" content="light dark">
++  <meta name="theme-color" content="#0f1013">
++  <meta name="viewport" content="width=device-width, initial-scale=1.0,
++                                 maximum-scale=1.0, user-scalable=no">
++  <title>$i18n{title}</title>
++<if expr="not optimize_webui">
++  <script src="%ROOT_GEN_DIR%/components/neterror/resources/bundled/neterror.rollup.js"></script>
++</if>
++<if expr="optimize_webui">
++  <script src="%ROOT_GEN_DIR%/components/neterror/resources/minified/neterror.rollup.js"></script>
++</if>
++</head>
++  <!-- AEGIS (patch 209): our design IS the original now. Older builds
++       rendered the stock page first and flipped an overlay in later -
++       the flash the r183 report called out. This template replaces the
++       stock one outright and styles EVERY net::ERR_* page the same way.
++       The rollup is kept: it still wires the stock machinery and tags
++       html.offline; #content stays in the DOM but out of the layout so
++       the rollup cannot trip over a missing node. The heading reuses
++       $i18n{title}, the one string the native helper always injects.
++       Retry is a plain inline handler - no stock JS dependency. -->
++<body class="neterror" style="font-family: $i18n{fontfamily}; font-size: $i18n{fontsize}">
++  <div id="content" hidden></div>
++  <div id="aegis-error">
++    <svg viewBox="0 0 96 100" width="72" height="75" aria-hidden="true">
++      <path class="aegis-mark" d="M54.44,0.10 L64.37,20.40 L41.52,65.23 L38.01,72.65 L17.55,72.65 Z"/>
++      <path class="aegis-mark" d="M62.25,31.06 L52.12,50.99 L73.31,95.50 L74.97,99.27 L75.36,100.07 L90.13,100.07 L94.64,97.55 Z"/>
++      <path class="aegis-mark" d="M8.68,75.63 L60.46,75.63 L68.61,92.78 L0.07,92.78 Z"/>
++    </svg>
++    <h1>$i18n{title}</h1>
++    <p class="aegis-sub">Aegis couldn't load this page. Check your
++      connection and try again - everything else is waiting right where
++      you left it.</p>
++    <button id="aegis-retry">Try again</button>
++    <div class="aegis-foot">AEGIS &middot; private by default</div>
++  </div>
++  <style>
++    html, body { margin: 0; padding: 0; height: 100%; }
++    body {
++      background: linear-gradient(160deg, #131418 0%, #0B0B0D 70%);
++      color: #E8EAF2;
++      font-family: 'Segoe UI', Roboto, sans-serif;
++      cursor: default; user-select: none;
++    }
++    #aegis-error {
++      position: fixed; inset: 0;
++      display: flex; flex-direction: column; align-items: center;
++      justify-content: center; text-align: center; padding: 24px;
++    }
++    .aegis-mark { fill: currentColor; }
++    #aegis-error h1 {
++      font-size: clamp(1.5rem, 6vw, 2.2rem); font-weight: 600;
++      margin: 20px 0 8px; letter-spacing: 0.2px;
++    }
++    #aegis-error .aegis-sub {
++      font-size: clamp(0.9rem, 3.5vw, 1.05rem); color: #A9ADB8;
++      max-width: 34em; margin: 0 0 28px; line-height: 1.5;
++    }
++    #aegis-error #aegis-retry {
++      background: rgba(232,234,242,0.08); color: #E8EAF2;
++      border: 1px solid rgba(232,234,242,0.35); border-radius: 24px;
++      padding: 12px 40px; font-size: 1rem; cursor: pointer;
++    }
++    #aegis-error #aegis-retry:active {
++      background: rgba(232,234,242,0.18);
++    }
++    #aegis-error .aegis-foot {
++      position: absolute; bottom: 18px; font-size: 0.72rem;
++      letter-spacing: 2px; color: #5E616B;
++    }
++    @media (prefers-color-scheme: light) {
++      body {
++        background: linear-gradient(160deg, #FFFFFF 0%, #EEF1F6 70%);
++        color: #101114;
++      }
++      #aegis-error .aegis-sub { color: #5E616B; }
++      #aegis-error #aegis-retry {
++        background: rgba(16,17,20,0.06); color: #101114;
++        border-color: rgba(16,17,20,0.35);
++      }
++      #aegis-error .aegis-foot { color: #9AA0AB; }
++    }
++  </style>
++  <script>
++    document.getElementById('aegis-retry').addEventListener('click',
++        function () { location.reload(); });
++  </script>
++</body>
++</html>
