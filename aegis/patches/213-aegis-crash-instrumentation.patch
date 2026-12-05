@@ -1,0 +1,397 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -35,7 +35,9 @@
+ /** Installs and drives the Aegis crash recorder. */
+ public final class AegisCrashTrap {
+     private static final String TAG = "AegisCrashTrap";
+-    private static boolean sInstalled;
++    private static boolean sInstalled;
++    private static final int SAFE_MODE_THRESHOLD = 3;
++    private static android.content.Context sApp;
+ 
+     private AegisCrashTrap() {}
+ 
+@@ -44,7 +44,8 @@
+         if (sInstalled) {
+             return;
+         }
+-        sInstalled = true;
++        sInstalled = true;
++        sApp = context.getApplicationContext();
+         final Context app = context.getApplicationContext();
+         final Thread.UncaughtExceptionHandler previous =
+                 Thread.getDefaultUncaughtExceptionHandler();
+@@ -55,7 +55,11 @@
+                         previous.uncaughtException(thread, throwable);
+                     }
+                 });
+-        Log.i(TAG, "installed (Aegis crash trap armed)");
++        Log.i(TAG, "installed (Aegis crash trap armed)");
++        // Patch 213: publish a half-written trail (previous run
++        // died mid-run, e.g. native crash) and mark this run.
++        copyTrailIfDied(app);
++        breadcrumb("launch");
+     }
+ 
+     private static void report(Context app, Thread thread, Throwable t) {
+@@ -91,7 +91,15 @@
+         StringWriter sw = new StringWriter();
+         t.printStackTrace(new PrintWriter(sw));
+         sb.append(sw);
+-        String text = sb.toString();
+-        Log.e(TAG, "crash captured\n" + text);
+-        writeToDownloads(app, text);
++        String text = sb.toString();
++        bumpCrashCount(app);
++        String trail = readTrail(app);
++        if (!trail.isEmpty()) {
++            text = text
++                    + "\n----- aegis trail (last events) -----"
++                    + "\n" + trail;
++        }
++        Log.e(TAG, "crash captured\n" + text);
++        writeToDownloads(app, text,
++                "aegis-crash-" + System.currentTimeMillis() + ".txt");
+         writePrivate(app, text);
+@@ -98,5 +98,132 @@
+     }
+ 
++    // -------- trail + safe mode (patch 213, build-189 postmortem) --------
++
++    private static java.io.File trailFile(Context app) {
++        return new java.io.File(app.getFilesDir(), "aegis-trail.txt");
++    }
++
++    /** Appends one timestamped breadcrumb line; never throws. */
++    public static void breadcrumb(String event) {
++        FileOutputStream fos = null;
++        try {
++            Context app = sApp;
++            if (app == null) return;
++            fos = new FileOutputStream(trailFile(app), true);
++            fos.write((System.currentTimeMillis() + " " + event + "\n")
++                    .getBytes("UTF-8"));
++            fos.flush();
++        } catch (Throwable t) {
++            Log.e(TAG, "breadcrumb failed", t);
++        } finally {
++            if (fos != null) {
++                try {
++                    fos.close();
++                } catch (Exception ignored) {
++                }
++            }
++        }
++    }
++
++    private static String readTrail(Context app) {
++        java.io.BufferedReader r = null;
++        try {
++            r = new java.io.BufferedReader(
++                    new java.io.FileReader(trailFile(app)));
++            StringBuilder sb = new StringBuilder();
++            String line;
++            while ((line = r.readLine()) != null) {
++                sb.append(line).append('\n');
++            }
++            return sb.toString();
++        } catch (Throwable t) {
++            return "";
++        } finally {
++            if (r != null) {
++                try {
++                    r.close();
++                } catch (Exception ignored) {
++                }
++            }
++        }
++    }
++
++    /** A trail not ending in a launch marker = the previous process
++     *  died mid-run (native crash or kill): publish it to Downloads.
++     */
++    private static void copyTrailIfDied(Context app) {
++        try {
++            java.io.File trail = trailFile(app);
++            if (trail.length() > 128 * 1024) {
++                trail.delete();
++                return;
++            }
++            String text = readTrail(app);
++            if (text.trim().endsWith("launch") || text.trim().isEmpty()) {
++                return;
++            }
++            writeToDownloads(app, text,
++                    "aegis-trail-" + System.currentTimeMillis() + ".txt");
++        } catch (Throwable t) {
++            Log.e(TAG, "trail copy failed", t);
++        }
++    }
++
++    private static void bumpCrashCount(Context app) {
++        FileOutputStream fos = null;
++        try {
++            fos = new FileOutputStream(new File(app.getFilesDir(),
++                    "aegis-crashcount.txt"));
++            fos.write(String.valueOf(crashCount(app) + 1)
++                    .getBytes("UTF-8"));
++        } catch (Throwable t) {
++            Log.e(TAG, "crash count failed", t);
++        } finally {
++            if (fos != null) {
++                try {
++                    fos.close();
++                } catch (Exception ignored) {
++                }
++            }
++        }
++    }
++
++    private static int crashCount(Context app) {
++        try {
++            byte[] b = java.nio.file.Files.readAllBytes(
++                    new File(app.getFilesDir(),
++                            "aegis-crashcount.txt").toPath());
++            return Integer.parseInt(new String(b, "UTF-8").trim());
++        } catch (Throwable t) {
++            return 0;
++        }
++    }
++
++    /** After SAFE_MODE_THRESHOLD crashes the Aegis UI stays off and
++     *  stock Chrome navigation is restored, until a clean minute.
++     */
++    public static boolean safeMode() {
++        try {
++            Context app = sApp;
++            if (app == null) return false;
++            boolean sm = crashCount(app) >= SAFE_MODE_THRESHOLD;
++            if (sm) {
++                Log.w(TAG, "SAFE MODE (crashes=" + crashCount(app) + ")");
++            }
++            return sm;
++        } catch (Throwable t) {
++            return false;
++        }
++    }
++
++    /** A full minute of uptime clears the crash counter. */
++    public static void settle(Context app) {
++        try {
++            new File(app.getFilesDir(), "aegis-crashcount.txt").delete();
++        } catch (Throwable ignored) {
++        }
++    }
++
+     private static String processName() {
+         try {
+             String name = Application.getProcessName();
+@@ -107,12 +107,12 @@
+     }
+ 
+     /** MediaStore.Downloads insert: no permission needed on API 29+. */
+-    private static void writeToDownloads(Context app, String text) {
+-        OutputStream os = null;
+-        try {
+-            ContentValues cv = new ContentValues();
+-            cv.put(MediaStore.Downloads.DISPLAY_NAME,
+-                    "aegis-crash-" + System.currentTimeMillis() + ".txt");
++    private static void writeToDownloads(
++            Context app, String text, String name) {
++        OutputStream os = null;
++        try {
++            ContentValues cv = new ContentValues();
++            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+             cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+             Uri uri =
+                     app.getContentResolver().insert(
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1665,14 +1665,39 @@
+ 
+             TabbedStartupWindowPolicyDelegate.getInstance().initializeWithNative(originalProfile);
+ 
+-            // Aegis Liquid Glass: the bottom dock replaces the hidden top
+-            // toolbar. The menu supplier is lazy - RootUiCoordinator creates
+-            // the handler during native initialization.
+-            AegisDockView.install(this, () -> mRootUiCoordinator.getAppMenuHandler());
+-
+-            // Aegis full screen (patch 124): the top control container
+-            // is gone for the whole session; the dock is the only chrome.
+-            AegisTopToolbar.hide(this);
++            // Aegis Liquid Glass: the bottom dock replaces the hidden top
++            // toolbar. The menu supplier is lazy - RootUiCoordinator creates
++            // the handler during native initialization.
++            // Patch 213 (build-189 postmortem): guard + reorder. The dock
++            // must come up BEFORE the toolbar is hidden; a dock failure
++            // leaves stock navigation intact. After 3 crashes safe mode
++            // skips the custom UI entirely until a clean minute settles.
++            if (org.chromium.chrome.browser.aegis.AegisCrashTrap.safeMode()) {
++                org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                        "SAFE MODE: dock/toolbar skipped");
++            } else {
++                try {
++                    org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                            "dock-install-begin");
++                    AegisDockView.install(
++                            this, () -> mRootUiCoordinator.getAppMenuHandler());
++                    org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                            "dock-install-end");
++                    // Aegis full screen (patch 124): the top control container
++                    // is gone for the whole session; the dock is the only chrome.
++                    AegisTopToolbar.hide(this);
++                    org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                            "toolbar-hidden");
++                } catch (Throwable t) {
++                    org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                            "aegis ui init threw: " + t);
++                }
++                new android.os.Handler(android.os.Looper.getMainLooper())
++                        .postDelayed(() -> org.chromium.chrome.browser.aegis
++                                             .AegisCrashTrap.settle(
++                                getApplicationContext()),
++                                60000);
++            }
+ 
+             // Deliberately not deferred to onDeferredStartup(): this timestamp is not just a
+             // metric, it gates feature eligibility (e.g. the Setup List time window, which treats
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -226,22 +226,29 @@
+         ViewGroup content = activity.findViewById(android.R.id.content);
+         if (content == null) return;
+         if (content.findViewById(R.id.aegis_dock) != null) return;
+-        // Aegis Search is the product engine; the one-time DSE adoption for
+-        // pre-098 profiles lives in patch 100 (TemplateUrlService marker).
+-        // The new-tab home sits behind the dock (patch 103).
+-        org.chromium.chrome.browser.aegis.home.AegisHomeView.install(activity);
+-        AegisDockView dock = new AegisDockView(activity, menuSupplier);
+-        dock.setId(R.id.aegis_dock);
+-        // Full-screen pass-through root: empty areas return false from
+-        // onTouchEvent and fall through to the content below; children are
+-        // positioned inside the root's bounds so the sliver touch target is
+-        // always hittable (the old WRAP_CONTENT root left most of the sliver
+-        // outside the dock, and those taps reached the web content instead).
+-        content.addView(
+-                dock,
+-                new FrameLayout.LayoutParams(
+-                        ViewGroup.LayoutParams.MATCH_PARENT,
+-                        ViewGroup.LayoutParams.MATCH_PARENT));
++        // Patch 213 (build-189 postmortem): guarded install - any
++        // inflation failure is breadcrumb-logged, never fatal.
++        try {
++        // Aegis Search is the product engine; the one-time DSE adoption for
++        // pre-098 profiles lives in patch 100 (TemplateUrlService marker).
++        // The new-tab home sits behind the dock (patch 103).
++        org.chromium.chrome.browser.aegis.home.AegisHomeView.install(activity);
++        AegisDockView dock = new AegisDockView(activity, menuSupplier);
++        dock.setId(R.id.aegis_dock);
++        // Full-screen pass-through root: empty areas return false from
++        // onTouchEvent and fall through to the content below; children are
++        // positioned inside the root's bounds so the sliver touch target is
++        // always hittable (the old WRAP_CONTENT root left most of the sliver
++        // outside the dock, and those taps reached the web content instead).
++        content.addView(
++                dock,
++                new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.MATCH_PARENT,
++                        ViewGroup.LayoutParams.MATCH_PARENT));
++        } catch (Throwable t) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "dock-inflate threw: " + t);
++        }
+     }
+ 
+     private AegisDockView(
+@@ -659,7 +659,18 @@
+         if (tab != null) tab.addObserver(mTabObserver);
+     }
+ 
+-    private void refreshUrl() {
++    private void refreshUrl() {
++        // Patch 213 (build-189 postmortem): total barrier - the URL
++        // pill must never take the browser down.
++        try {
++            refreshUrlInternal();
++        } catch (Throwable t) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "refreshUrl threw: " + t);
++        }
++    }
++
++    private void refreshUrlInternal() {
+         ensureTabObserver();
+         Activity activity = (Activity) getContext();
+         if (!(activity instanceof ChromeTabbedActivity)) return;
+@@ -142,31 +142,41 @@
+     private final TabObserver mTabObserver =
+             new TabObserver() {
+                 @Override
+-                public void onShown(Tab tab, int type) {
+-                    refreshUrl();
+-                    // AEGIS (patch 189, r145 report): a new tab opened from
+-                    // the tab grid landed on the home surface with the dock
+-                    // still collapsed - the entry point vanished exactly
+-                    // when there was nothing to scroll. Recall the dock on
+-                    // every arrival at a native new-tab / Aegis home.
+-                    if (tab != null && UrlUtilities.isNtpUrl(tab.getUrl())
+-                            && !mExpanded) expand();
+-                }
+-
+-                @Override
+-                public void onUrlUpdated(Tab tab) {
+-                    refreshUrl();
+-                    // AEGIS (patch 209, r183 request): Samsung-style
+-                    // background playback. Sites like YouTube pause
+-                    // through the page Visibility API the moment the
+-                    // tab hides; report visible and swallow the
+-                    // visibility events so audio keeps playing while
+-                    // the browser is backgrounded. Idempotent per page.
+-                    if (tab.getWebContents() != null) {
+-                        tab.getWebContents().evaluateJavaScript(
+-                                BACKGROUND_PLAYBACK_JS, null);
+-                    }
+-                }
++                public void onShown(Tab tab, int type) {
++                    try {
++                    refreshUrl();
++                    // AEGIS (patch 189, r145 report): a new tab opened from
++                    // the tab grid landed on the home surface with the dock
++                    // still collapsed - the entry point vanished exactly
++                    // when there was nothing to scroll. Recall the dock on
++                    // every arrival at a native new-tab / Aegis home.
++                    if (tab != null && UrlUtilities.isNtpUrl(tab.getUrl())
++                            && !mExpanded) expand();
++                    } catch (Throwable t) {
++                        org.chromium.chrome.browser.aegis.AegisCrashTrap
++                                .breadcrumb("onShown threw: " + t);
++                    }
++                }
++
++                @Override
++                public void onUrlUpdated(Tab tab) {
++                    try {
++                    refreshUrl();
++                    // AEGIS (patch 209, r183 request): Samsung-style
++                    // background playback. Sites like YouTube pause
++                    // through the page Visibility API the moment the
++                    // tab hides; report visible and swallow the
++                    // visibility events so audio keeps playing while
++                    // the browser is backgrounded. Idempotent per page.
++                    if (tab.getWebContents() != null) {
++                        tab.getWebContents().evaluateJavaScript(
++                                BACKGROUND_PLAYBACK_JS, null);
++                    } catch (Throwable t) {
++                        org.chromium.chrome.browser.aegis.AegisCrashTrap
++                                .breadcrumb("onUrlUpdated threw: " + t);
++                    }
++                    }
++                }
+ 
+                 @Override
+                 public void onPageLoadFinished(Tab tab, GURL url) {
