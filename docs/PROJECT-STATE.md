@@ -58,6 +58,20 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 12:45Z Dec-5 — #187 分诊（第 8 败）+ patch 211（f4ab02e），APK #188 重发：**
+- #187 RED @ turbine：AegisBookmarksSync.java:248 "unexpected token: }"。
+  根因=210 的 collect/walk 替换 hunk 都在旧方法**闭括号前一行**截止，
+  旧 for-close/method-close 两行成了 context 残留 = 3 个孤儿 `}`（247/
+  248/306）。我当时的括号平衡启发式把 pre-210 也报成 -3，错当假阳性
+  放行 —— 真实情况：pre 的 -3 是启发式伪影，post 的 -3 是真错误。
+- 新本地门禁 scripts/java_check.py：javalang 全量解析 21 个 Aegis
+  java 文件（定位到与 CI 逐字相同的 248 行错误），已接进
+  chain_preflight —— 语法级破损从此到不了 CI。符号/解析错误仍由 CI
+  把关（沙箱无 javac）。
+- 211=删 3 孤儿括号；链 133/133 + GATE 21 files clean。
+- **APK #188** = 47519685862 @ f4ab02e in_progress；WIN #97 仍在
+  97768d1 跑（纯 Java 修复不受影响）。
+
 **UPDATE 09:15Z Dec-5 — #186 分诊（第 7 败）+ patch 210（795f571），APK #187 重发：**
 - #186 RED：javac（首次跑过 turbine 到达 208/209 全量编译）出 5 错：
   1. AegisDockView:157 —— 209 的 onUrlUpdated 替换在原 @Override 上方
