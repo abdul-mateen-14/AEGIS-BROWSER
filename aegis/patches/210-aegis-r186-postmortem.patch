@@ -1,0 +1,132 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -154,7 +154,6 @@
+                 }
+ 
+                 @Override
+-                @Override
+                 public void onUrlUpdated(Tab tab) {
+                     refreshUrl();
+                     // AEGIS (patch 209, r183 request): Samsung-style
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
+@@ -208,14 +208,42 @@
+     }
+ 
+     /** Depth-first collection of guid -\> id. Main thread only. */
+-    private static void collect(BookmarkModel model, BookmarkId id,
+-            Map<String, BookmarkId> out) {
+-        BookmarkItem bi = model.getBookmarkById(id);
+-        if (bi != null && bi.getGuid() != null && !bi.getGuid().isEmpty()) {
+-            out.put(bi.getGuid(), id);
+-        }
+-        for (BookmarkId child : model.getChildIds(id)) {
+-            collect(model, child, out);
++    /**
++     * Depth-first collection of sync key -\> id. Main thread only.
++     * AEGIS (patch 210, build 186 postmortem): BookmarkItem has NO
++     * getGuid() in Chromium 156 (the only guid accessor on the bridge
++     * is getBookmarkGuidByIdForTesting), so keys are content-stable:
++     * URL items key on "u:\<url\>", folders on "f:\<title path\>".
++     */
++    private static void collect(BookmarkModel model, BookmarkId id,
++            Map<String, BookmarkId> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi != null) {
++            if (bi.isFolder()) {
++                String path = folderPath(model, id);
++                if (!path.isEmpty()) out.put("f:" + path, id);
++            } else if (bi.getUrl() != null
++                    && !bi.getUrl().getSpec().isEmpty()) {
++                out.put("u:" + bi.getUrl().getSpec(), id);
++            }
++        }
++        for (BookmarkId child : model.getChildIds(id)) {
++            collect(model, child, out);
++        }
++    }
++
++    /** Title path of a node from its permanent root, e.g. Other/Coding. */
++    private static String folderPath(BookmarkModel model, BookmarkId id) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi == null || bi.getTitle() == null) return "";
++        String title = bi.getTitle();
++        BookmarkId parent = bi.getParentId();
++        if (parent == null || model.isSpecialFolder(parent)) {
++            return title;
++        }
++        String up = folderPath(model, parent);
++        return up.isEmpty() ? title : up + "/" + title;
++    }
+         }
+     }
+ 
+@@ -239,29 +239,42 @@
+         return out;
+     }
+ 
+-    private static void walk(BookmarkModel model, BookmarkId id, String parentGuid,
+-            boolean reading, Map<String, String> out) {
+-        BookmarkItem bi = model.getBookmarkById(id);
+-        if (bi == null) return;
+-        String guid = bi.getGuid();
+-        if (guid == null || guid.isEmpty()) return;
+-        if (parentGuid != null) {
+-            try {
+-                JSONObject p = new JSONObject();
+-                p.put("title", bi.getTitle() == null ? "" : bi.getTitle());
+-                p.put("url", bi.getUrl() == null ? "" : bi.getUrl().getSpec());
+-                p.put("folder", bi.isFolder());
+-                p.put("reading", reading);
+-                p.put("parent", parentGuid);
+-                out.put(guid, p.toString());
+-            } catch (Exception jsonError) {
+-                return;
+-            }
+-        }
+-        boolean childReading = reading || isReadingListRoot(model, id);
+-        for (BookmarkId child : model.getChildIds(id)) {
+-            walk(model, child, guid, childReading, out);
+-        }
++    private static void walk(BookmarkModel model, BookmarkId id, String parentKey,
++            boolean reading, Map<String, String> out) {
++        BookmarkItem bi = model.getBookmarkById(id);
++        if (bi == null) return;
++        // AEGIS (patch 210, build 186 postmortem): no getGuid() in this
++        // Chromium - the sync key is the same content-stable scheme
++        // collect() builds the lookup map with.
++        String key;
++        if (bi.isFolder()) {
++            String path = folderPath(model, id);
++            if (path.isEmpty()) return;
++            key = "f:" + path;
++        } else {
++            if (bi.getUrl() == null || bi.getUrl().getSpec().isEmpty()) {
++                return;
++            }
++            key = "u:" + bi.getUrl().getSpec();
++        }
++        if (parentKey != null) {
++            try {
++                JSONObject p = new JSONObject();
++                p.put("title", bi.getTitle() == null ? "" : bi.getTitle());
++                p.put("url", bi.getUrl() == null ? "" : bi.getUrl().getSpec());
++                p.put("folder", bi.isFolder());
++                p.put("reading", reading);
++                p.put("parent", parentKey);
++                out.put(key, p.toString());
++            } catch (Exception jsonError) {
++                return;
++            }
++        }
++        boolean childReading = reading || isReadingListRoot(model, id);
++        for (BookmarkId child : model.getChildIds(id)) {
++            walk(model, child, key, childReading, out);
++        }
++    }
+     }
+ 
+     private static boolean isReadingListRoot(BookmarkModel model, BookmarkId id) {
