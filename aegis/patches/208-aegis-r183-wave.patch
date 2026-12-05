@@ -508,7 +508,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBook
 new file mode 100644
 --- /dev/null
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisBookmarksSync.java
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,312 @@
 +package org.chromium.chrome.browser.aegis;
 +
 +import android.content.Context;
@@ -516,6 +516,7 @@ new file mode 100644
 +import android.os.Handler;
 +import android.os.Looper;
 +
++import org.chromium.chrome.browser.aegis.sync.AegisSyncClient;
 +import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 +import org.chromium.chrome.browser.profiles.ProfileManager;
 +import org.chromium.components.bookmarks.BookmarkId;
