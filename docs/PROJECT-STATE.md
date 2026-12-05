@@ -58,6 +58,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 17:20Z Dec-5 — #189 SUCCESS 但设备上崩（r189 报告）+ patch 213（e1f18f0），APK #190 重发：**
+- **里程碑：APK #189 = SUCCESS（4b9bb80）—— 首个可安装 APK**。
+- 用户实测：启动 2-4s 内崩回桌面（ColorOS "App Error: It was detected
+  that the 'Aegis' app crashed"），二次启动黑屏再崩；上传 18s 视频
+  逐帧确认。无崩溃文件 —— Java trap 在 attachBaseContext 已武装 →
+  静默死亡 = **native 崩溃**或 handler 之下的硬中止。
+- 盲审启动关键路径（dock/toolbar/CTA/browser_process/profile/color
+  mixers/shield 数据 span 的 count=sizeof 推导、密码桥=UI 触发）无
+  定论 → 改变打法：**#190 = 自诊断 + 可生存**：
+  - 213a：trail 面包屑（filesDir，进程死也不丢）；trail 末行非
+    launch = 上一次进程中途死亡 → 自动发布到 Downloads
+    （aegis-trail-*.txt）；崩溃报告内嵌 trail；3 次崩溃 → 自动
+    SAFE MODE（原生 Chrome UI，Aegis 全关），干净运行 60s 解除。
+  - 213b：CTA 的 dock install + toolbar hide 加 catch(Throwable)
+    屏障**并重排**——dock 成功后才藏 toolbar，dock 失败永不留裸 UI。
+  - 213c：dock install()/导航观察者/refreshUrl 全屏障：Aegis 代码
+    不再可能带崩浏览器，失败只记面包屑。
+- 工程教训：git apply（preflight 用它）直接拒绝**上下文重叠**和
+  **乱序**的 hunk（GNU patch 容忍）→ gen 脚本改为合并相邻 hunk +
+  升序输出；另修两处重复上下文行（同 186 错型）。
+- 链 135/135 + GATE 21 files clean；**APK #190** = 47542057225 @
+  e1f18f0 in_progress。给用户的指引：若 #190 再崩，看
+  文件管理 > Downloads 里的 aegis-crash-*.txt 或 aegis-trail-*.txt；
+  连崩 3 次自动进安全模式（可正常上网）。
+
 **UPDATE 14:05Z Dec-5 — #188 分诊（第 9 败）+ patch 212（4b9bb80），APK #189 重发；WIN #97 SUCCESS：**
 - **里程碑：Windows x64 #97 = SUCCESS**（97768d1）—— 桌面整包（C++/
   native/Aegis 全部编译链接）首次绿灯。桌面车道交付。
