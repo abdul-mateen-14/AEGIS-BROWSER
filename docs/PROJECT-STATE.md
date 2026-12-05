@@ -58,6 +58,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 09:15Z Dec-5 — #186 分诊（第 7 败）+ patch 210（795f571），APK #187 重发：**
+- #186 RED：javac（首次跑过 turbine 到达 208/209 全量编译）出 5 错：
+  1. AegisDockView:157 —— 209 的 onUrlUpdated 替换在原 @Override 上方
+     又补了一个 -> "Override is not a repeatable annotation"。删重复行。
+  2. AegisBookmarksSync 214/215/246 —— BookmarkItem 在 156 **没有
+     getGuid()**（桥上唯一 guid 访问器是 getBookmarkGuidByIdForTesting）。
+  修复=同步键改内容稳定方案：URL 项 "u:<url>"、文件夹
+  "f:<标题路径>"、阅读列表仍 "u:<url>"（item_type=readinglist）；
+  apply 侧查表/add/delete/set 调用零改动（#186 里它们编译干净）。
+- 183-185 三连失败的同根因链到此收口：#183 gni 漏注册 -> #184 缺
+  import -> #186 guid API/注解 —— 每次都是新代码首次全量编译暴露。
+  教训：javac-only 树检查对「新文件引用的上游 API」无验证力；后续新
+  patch 引用不熟 API 前先 chromium_file 拉真源核对方法名。
+- 链 132/132 strict GREEN；树内验过=单 @Override、bi.getGuid 清零、
+  folderPath 在位。
+- **APK #187** = 47513748409 @ 795f571 in_progress；WIN #97 不受影响
+  （纯 Java 修复）继续在 97768d1 跑。
+
 **UPDATE 20:30Z Dec-4 — r184 波：patch 209（97768d1），APK #186 + WIN #97 双发；#184 分诊 + 后端上线实测：**
 - #184 RED @ ee052e9：turbine `could not resolve AegisSyncClient.SyncItem`
   ——AegisBookmarksSync（aegis 包）引用 aegis.sync 子包的类却没 import。
