@@ -58,6 +58,33 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE ~15:30Z Dec-6 — #191 成功且设备证据到手：Crash 终于有了 Java 栈；
+214 = ArchivedTabModelOrchestrator 守卫已推，APK #192 + Linux #73 双发（0432c60）：**
+- 设备（Infinix X6728B / Android 15）上传 4 trail + 1 crash：213 的
+  面包屑链完整 —— launch → dock-install-begin/end → toolbar-hidden，
+  启动全绿；26 分钟后崩在主线程 posted task。
+- 栈：ISE "Attempting to access ArchivedTabModelOrchestrator with
+  invalid profile" @ vb.B（= getForProfile，R8 混淆）← gg0.l ← CTA.u3
+  ← CTA.r ← TaskRunner。上游 156 的 getForProfile 在
+  !(profile != null && isNativeInitialized && !shutdownStarted) 时抛；
+  CTA 四个调用点无守卫，BRING_TAB_TO_FRONT 上游自己注释承认
+  "best-effort ... may fail"。
+- 214（0432c60）：四处全上 isValidProfile 镜像守卫 —— 工具栏计数用
+  ObservableSuppliers.createNonNull(0) 兜底；quick-delete @Nullable +
+  调用点判空；promo 推迟；BRING_TAB_TO_FRONT 回退标准
+  tryToRestoreTabStateForId。注意 base.supplier 2025 化后全是接口，
+  不能 new NonNullObservableSupplier —— 必须走工厂。
+- 旧证据复核：o6c 组件 IAE = 201 已修、pw NPE = 旧包名构建（126
+  已修）→ 均陈旧，无需动作。
+- workflow：r8-mapping artifact 路径一直少了 src/（aegis-work/out/ →
+  aegis-work/src/out/）→ 已修，本次 #192 应产出 mapping，之后栈可
+  retrace。
+- 沙箱本回合两次回滚旧快照（repo 一度回到 4cafe3b、/tmp 树被清）；
+  一切以 origin/main 为准重拉。教训：每步前先核 rev-parse。
+- **APK #192** = 47633395097 @ 0432c60；**Linux #73** = 47633397019。
+  装机验证点：BRING_TAB_TO_FRONT/快速删除/归档促销不再崩；crash
+  trap 照旧写 Downloads。
+
 **UPDATE 19:05Z Dec-5 — #190 RED（javac 结构错）已修，APK #191 重发（61b934c）：**
 - #190 失败在 "Fail loudly" 步：AegisDockView.java:163 'try' without
   'catch' + :174 'catch' without 'try'。
