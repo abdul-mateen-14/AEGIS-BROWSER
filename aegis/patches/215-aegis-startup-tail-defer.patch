@@ -1,0 +1,106 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1756,13 +1756,21 @@
+                 ExtensionsUrlOverrideRegistry.resetRegistry();
+             }
+ 
+-            if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+-                initiateArchivedTabsAutoDeletePromoManager();
+-            }
+-
+-            if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()
+-                    && FindsFeatures.sChromeFinds.isEnabled()) {
+-                initFindsManager(originalProfile);
++            if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
++                // AEGIS (patch 215): see aegisPostWhenProfileValid -
++                // defer while the profile is not native-initialized;
++                // an early skip made initFindsManager crash natively
++                // (build #194) after patch 214 silenced the r191 ISE.
++                aegisPostWhenProfileValid(
++                        originalProfile,
++                        this::initiateArchivedTabsAutoDeletePromoManager,
++                        0);
++            }
++
++            if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()
++                    && FindsFeatures.sChromeFinds.isEnabled()) {
++                aegisPostWhenProfileValid(
++                        originalProfile, () -> initFindsManager(originalProfile), 0);
+             }
+         }
+     }
+@@ -4223,14 +4223,20 @@
+         TipsUtils.performNotificationSchedulerSteps(
+                 getProfileProviderSupplier(), getWindowAndroid());
+ 
+-        if (ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+-            if (FindsFeatures.sChromeFinds.isEnabled()) {
+-                initFindsManager(originalProfile);
+-            }
+-            if (ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
+-                initGroupSuggestionsPromotionCoordinator();
+-            }
+-            initiateArchivedTabsAutoDeletePromoManager();
++        if (ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
++            if (FindsFeatures.sChromeFinds.isEnabled()) {
++                // AEGIS (patch 215): see aegisPostWhenProfileValid.
++                aegisPostWhenProfileValid(
++                        originalProfile, () -> initFindsManager(originalProfile), 0);
++            }
++            if (ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
++                initGroupSuggestionsPromotionCoordinator();
++            }
++            // AEGIS (patch 215): see aegisPostWhenProfileValid.
++            aegisPostWhenProfileValid(
++                    originalProfile,
++                    this::initiateArchivedTabsAutoDeletePromoManager,
++                    0);
+         }
+     }
+ 
+@@ -4248,6 +4248,44 @@
+         }
+     }
+ 
++    /**
++     * AEGIS (patch 215): runs {@code tail} now if {@code profile} is valid,
++     * otherwise reposts it on the main looper for a short retry window.
++     * The cold-start race (r191, build #194): finishNativeInitialization
++     * and onDeferredStartup can run while the profile is not yet
++     * native-initialized; the archived-promo initializer threw ISE there
++     * (r191) and, after patch 214 silenced it, initFindsManager's native
++     * FindsService getter crashed natively instead - no crash-trap file,
++     * silent death on every cold start. Defer instead of skip: both
++     * initializers are idempotent.
++     */
++    private void aegisPostWhenProfileValid(
++            Profile profile, Runnable tail, int attempt) {
++        if (isFinishing() || isDestroyed()) {
++            return;
++        }
++        if (profile != null
++                && profile.isNativeInitialized()
++                && !profile.shutdownStarted()) {
++            tail.run();
++            return;
++        }
++        if (attempt >= 10) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "startup-tail skipped: profile never became valid");
++            return;
++        }
++        if (attempt == 0) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "startup-tail deferred: profile not ready");
++        }
++        new android.os.Handler(android.os.Looper.getMainLooper())
++                .postDelayed(
++                        () -> aegisPostWhenProfileValid(
++                                  profile, tail, attempt + 1),
++                        100);
++    }
++
+     /**
+      * Creates the {@link FindsManager}, which observes the {@link FindsService} and shows the opt
+      * in UI when its criteria are fulfilled.
