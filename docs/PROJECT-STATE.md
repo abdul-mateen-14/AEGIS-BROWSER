@@ -58,6 +58,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE ~23:35Z Dec-6 — #193 再 RED 已修，APK #194 重发（9fce8c1）：**
+- 错误：CTA:3239 'variable resultTab might not have been initialized'。
+  根因 = 214 hunk6（bring-to-front）的兜底路径 `tryToRestore + break`：
+  break 直接退出外层 switch，跳过了 BRING_TAB_TO_FRONT case 里对
+  `final Tab resultTab`（方法顶部声明、无初始化）的赋值（3063/3067），
+  switch 之后 `maybeAttachSendTabToSelfObservers(resultTab, ...)` 必须
+  definite-assignment 失败。眼检漏掉 = 只目检了 hunk 块本身，没看与
+  case 后续的**控制流交互**——第三类盲区（结构、重复之后）。
+- 修复 = 去掉 break：兜底本来就和下方 archivedTab == null 的常规恢复
+  重复（3059 行就是标准恢复），现在只把 archivedTabModel/archivedTab
+  两个三元判空化，archivedTab 经 archivedTabModel 解析；树中确认
+  guard 块无 break、resultTab 两条分支都有赋值、剩余 orchestrator
+  解引用都在 archivedTab != null 保护内。
+- **APK #194** = 47661015111 @ 9fce8c1；Linux #74 仍 in_progress
+  （48a6d52 不受影响：CTA 是 Android Java，不进 desktop 编译目标）。
+
 **UPDATE ~19:20Z Dec-6 — #192/#73 双 RED 已修，APK #193 + Linux #74 重发（48a6d52）：**
 - #192（APK）：javac 单错 —— CTA:5046 'illegal start of expression'。
   根因 = 214 生成器 hunk3 off-by-one：hunk() 的删除区间 [i0,i1) 是
