@@ -386,10 +386,10 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
 +                    if (tab.getWebContents() != null) {
 +                        tab.getWebContents().evaluateJavaScript(
 +                                BACKGROUND_PLAYBACK_JS, null);
++                    }
 +                    } catch (Throwable t) {
 +                        org.chromium.chrome.browser.aegis.AegisCrashTrap
 +                                .breadcrumb("onUrlUpdated threw: " + t);
-+                    }
 +                    }
 +                }
  
