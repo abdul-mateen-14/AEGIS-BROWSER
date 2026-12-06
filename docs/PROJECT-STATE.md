@@ -58,6 +58,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE ~19:20Z Dec-6 — #192/#73 双 RED 已修，APK #193 + Linux #74 重发（48a6d52）：**
+- #192（APK）：javac 单错 —— CTA:5046 'illegal start of expression'。
+  根因 = 214 生成器 hunk3 off-by-one：hunk() 的删除区间 [i0,i1) 是
+  **开区间**，i1=i+2 把 'return new QuickDeleteController(' 留成了上下
+  文，紧跟我重发的同一行 = 语句重复。改 i1=i+3（树里该行已唯一）。
+- 眼检还抓到第二个隐患：156 CTA **本来就有** ObservableSuppliers 的
+  import，我的 import hunk 造出重复（下一处必然的 javac 错）→ 删除
+  hunk1。树里 import 计数 = 1 ✓。
+- #73（Linux）：Restore bank 步拒载 —— resolve 选了最新 stable
+  **158.0.8127.107**，bank = 156.0.8078.79。正确防线。修复 = dispatch
+  带 input chromium_version=156.0.8078.79（workflow 早就支持，空 =
+  最新）。链只对 156 验证过，绝不追 158 冷启（135 个 patch 全要重验）。
+- 过程：javalang GATE 又一次放过结构坏文件（重复语句对它不可见）——
+  规则升级：**每个 hunk 区块在应用后的树里逐段目检**才准推。本次眼检
+  实际抓出 import 重复 = 价值实证。
+- **APK #193** = 47651504050 @ 48a6d52；**Linux #74** = 47651506644
+  （已确认 resolve 完成，钉 156，bank 可复用）。
+
 **UPDATE ~15:30Z Dec-6 — #191 成功且设备证据到手：Crash 终于有了 Java 栈；
 214 = ArchivedTabModelOrchestrator 守卫已推，APK #192 + Linux #73 双发（0432c60）：**
 - 设备（Infinix X6728B / Android 15）上传 4 trail + 1 crash：213 的
