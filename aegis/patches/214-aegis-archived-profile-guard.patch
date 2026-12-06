@@ -88,16 +88,25 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedAct
              mArchivedTabsAutoDeletePromoManager =
                      new ArchivedTabsAutoDeletePromoManager(
                              ChromeTabbedActivity.this,
-@@ -3009,9 +3009,24 @@
+@@ -3009,15 +3009,29 @@
                  // Hub search will allow archived tabs to be passed through here. In this case, CTA
                  // should be warm and be in a PAUSED state in the background. This is best-effort
                  // and may fail if that's not the case.
 -                ArchivedTabModelOrchestrator archivedOrchestrator =
 -                        ArchivedTabModelOrchestrator.getForProfile(mTabModelProfileSupplier.get());
 -                @Nullable TabModel archivedTabModel = archivedOrchestrator.getTabModel();
+-                @Nullable Tab archivedTab =
+-                        archivedTabModel == null
+-                                ? null
+-                                : archivedOrchestrator
+-                                        .getTabModel()
+-                                        .getTabById(tabIdToBringToFront);
 +                // AEGIS (patch 214): upstream marks this best-effort path
 +                // "may fail if that's not the case" - on an invalid profile
-+                // getForProfile throws. Fall back to the standard restore.
++                // getForProfile throws. archivedTab stays null and the
++                // standard restore below runs; resultTab keeps its normal
++                // assignment path (no early break: the case below must
++                // still assign resultTab before its own break).
 +                Profile aegisBringProfile = mTabModelProfileSupplier.get();
 +                ArchivedTabModelOrchestrator archivedOrchestrator =
 +                        (aegisBringProfile != null
@@ -106,13 +115,15 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedAct
 +                        ? ArchivedTabModelOrchestrator.getForProfile(
 +                                  aegisBringProfile)
 +                        : null;
-+                if (archivedOrchestrator == null) {
-+                    mTabModelOrchestrator.tryToRestoreTabStateForId(
-+                            tabIdToBringToFront);
-+                    break;
-+                }
 +                @Nullable TabModel archivedTabModel =
-+                        archivedOrchestrator.getTabModel();
-                 @Nullable Tab archivedTab =
-                         archivedTabModel == null
-                                 ? null
++                        archivedOrchestrator == null
++                                ? null
++                                : archivedOrchestrator.getTabModel();
++                @Nullable Tab archivedTab =
++                        archivedTabModel == null
++                                ? null
++                                : archivedTabModel.getTabById(
++                                          tabIdToBringToFront);
+                 boolean isActorIntent = IntentHandler.isActorNotificationIntent(intent);
+                 if (archivedTab != null) {
+                     archivedOrchestrator
