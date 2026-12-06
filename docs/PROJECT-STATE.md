@@ -58,6 +58,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE ~Dec-6 late — #194 原生死亡已根因（APK #195 @ 14df964 重发）：**
+- 现象：5 个 trail 文件 = 每次启动 launch → dock-install → toolbar-hidden
+  后即死；**无 crash-trap 文件、无 SAFE MODE 计数** → 不是 Java 异常
+  （trap 在 #194 上工作正常——trail 发布本身就是它做的）→ 原生死亡。
+- 取证路线：#194 r8-mapping 反混淆失败（213 加了 AegisCrashTrap 类，
+  R8 短名整体漂移，vb=ActivityCompat$0 证明映射不通用）→ 改用 jadx
+  反编译 **#191 APK 本体**：r()=finishNativeInitialization（TraceEvent
+  实证），u3()=initiateArchivedTabsAutoDeletePromoManager，q3()=
+  initFindsManager。r191 的 ISE 在 u3 抛出 → q3 从未在 invalid-profile
+  下执行过。
+- 根因：214 的守卫让 u3 **静默跳过**，尾部继续执行
+  initFindsManager(originalProfile) → **FindsService.getForProfile**
+  （原生 getter）吃同一个未就绪 profile → 原生崩溃。教训：**守卫 =
+  skip-and-continue 是错的形状**；幂等尾部应该 defer 而不是 skip。
+- 修复（patch 215）：aegisPostWhenProfileValid(profile, tail, attempt)
+  —— profile 有效就内联执行（健康设备零行为变化），否则主线程
+  postDelayed 重试 ≤10×100ms，带 breadcrumb（'startup-tail deferred/
+  skipped'，下次 trail 直接可见），isFinishing/isDestroyed 保护快重启。
+  两处调用点（finishNativeInitialization 1759-1774 +
+  onDeferredStartup 4234-4248）都改。链 137/137 严格 + GATE + 三区块
+  逐段目检。
+- 另：本 turn sandbox 回滚过一次本地 clone（54 patches 旧快照），
+  已 hard reset 到 origin 重校——树分析前先验证仓库状态。
+- **APK #195** = 47675546755 @ 14df964；Linux #74 仍 in_progress。
+
 **UPDATE ~23:35Z Dec-6 — #193 再 RED 已修，APK #194 重发（9fce8c1）：**
 - 错误：CTA:3239 'variable resultTab might not have been initialized'。
   根因 = 214 hunk6（bring-to-front）的兜底路径 `tryToRestore + break`：
