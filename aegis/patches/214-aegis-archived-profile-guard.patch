@@ -1,15 +1,6 @@
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
 --- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
-@@ -70,6 +70,8 @@
- import org.chromium.base.supplier.LazyOneshotSupplier;
- import org.chromium.base.supplier.MonotonicObservableSupplier;
- import org.chromium.base.supplier.NonNullObservableSupplier;
-+import org.chromium.base.supplier.NonNullObservableSupplier;
-+import org.chromium.base.supplier.ObservableSuppliers;
- import org.chromium.base.supplier.ObservableSuppliers;
- import org.chromium.base.supplier.OneShotCallback;
- import org.chromium.base.supplier.OneshotSupplier;
 @@ -1490,9 +1490,20 @@
              OnClickListener bookmarkClickHandler =
                      v -> mTabBookmarkerSupplier.get().addOrEditBookmark(getActivityTab());
@@ -34,12 +25,13 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedAct
              ContextMenuPopulatorFactory contextMenuPopulatorFactory =
                      new ChromeContextMenuPopulatorFactory(
                              /* itemDelegate= */ null,
-@@ -5000,8 +5000,16 @@
+@@ -5000,9 +5000,16 @@
                  : null;
      }
  
 -    private QuickDeleteController createQuickDeleteController() {
 -        Profile profile = mTabModelProfileSupplier.get();
+-        return new QuickDeleteController(
 +    private @Nullable QuickDeleteController createQuickDeleteController() {
 +        Profile profile = mTabModelProfileSupplier.get();
 +        // AEGIS (patch 214): the quick-delete dialog touches the archived
@@ -50,9 +42,9 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedAct
 +            return null;
 +        }
 +        return new QuickDeleteController(
-         return new QuickDeleteController(
                  this,
                  new QuickDeleteDelegateImpl(profile.getOriginalProfile(), mTabSwitcherSupplier),
+                 getModalDialogManager(),
 @@ -4821,7 +4821,12 @@
                          QuickDeleteMetricsDelegate.QuickDeleteAction.MENU_ITEM_CLICKED);
              }
