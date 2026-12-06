@@ -58,6 +58,26 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE 19:05Z Dec-5 — #190 RED（javac 结构错）已修，APK #191 重发（61b934c）：**
+- #190 失败在 "Fail loudly" 步：AegisDockView.java:163 'try' without
+  'catch' + :174 'catch' without 'try'。
+- 根因：合并观察者 hunk 的 onUrlUpdated 部分，body 只切到 evaluate
+  行（不含 if-close），catch 的前导 '}' 配给了还开着的 if，原
+  if-close（留作上下文）成了多余的 '}' 把方法提前关闭。onShown 无
+  大括号所以正确；trap/CTA/install/refreshUrl 全部编译干净（javac
+  只报这两条）。
+- 修复：body 切片延到 if-close（u0+1..u1+2），尾段只留 method-close
+  （u1+2..u1+3）；在应用后的树里逐行核对配对无误。
+- 过程教训：**javalang（JAVA GATE）不检查 try/catch 配对** —— 它把
+  坏文件当干净通过。大括号结构错误只有 javac 能抓；重发大括号上下
+  文的 hunk 生成器必须自带配对断言（已加 assert）。
+- 注：沙箱回收把 download/aegis-repo 回滚到旧快照（patch 只剩 126）
+  —— fetch+reset origin/main 恢复（61b934c）；chain_preflight/
+  gen_213 脚本在 scripts/ 存活；/tmp 树重建后 135/135 + GATE GREEN。
+- **APK #191** = 47615385558 @ 61b934c in_progress。装机指引不变：
+  再崩就看 Downloads 的 aegis-crash-*/aegis-trail-*；连崩 3 次自动
+  安全模式。
+
 **UPDATE 17:20Z Dec-5 — #189 SUCCESS 但设备上崩（r189 报告）+ patch 213（e1f18f0），APK #190 重发：**
 - **里程碑：APK #189 = SUCCESS（4b9bb80）—— 首个可安装 APK**。
 - 用户实测：启动 2-4s 内崩回桌面（ColorOS "App Error: It was detected
