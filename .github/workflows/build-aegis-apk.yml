@@ -583,7 +583,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: r8-mapping
-          path: /home/runner/aegis-work/out/*/apks/*.mapping
+          # AEGIS: gn gen runs out/$OUT inside the chromium source root
+          # (aegis-work/src), so the mapping lives under src/out/<OUT>/apks.
+          path: /home/runner/aegis-work/src/out/*/apks/*.mapping
           retention-days: 60
 
       - name: Attach APK to a draft GitHub Release

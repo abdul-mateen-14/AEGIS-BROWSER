@@ -1,0 +1,126 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -70,6 +70,8 @@
+ import org.chromium.base.supplier.LazyOneshotSupplier;
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.base.supplier.NonNullObservableSupplier;
++import org.chromium.base.supplier.NonNullObservableSupplier;
++import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.OneShotCallback;
+ import org.chromium.base.supplier.OneshotSupplier;
+@@ -1490,9 +1490,20 @@
+             OnClickListener bookmarkClickHandler =
+                     v -> mTabBookmarkerSupplier.get().addOrEditBookmark(getActivityTab());
+ 
+-            Profile profile = mTabModelProfileSupplier.get();
+-            NonNullObservableSupplier<Integer> archivedTabCountSupplier =
+-                    ArchivedTabModelOrchestrator.getForProfile(profile).getTabCountSupplier();
++            Profile profile = mTabModelProfileSupplier.get();
++            // AEGIS (patch 214, r191 crash evidence
++            // aegis-crash-1796546908650): posted startup tasks can run
++            // in the window where the profile is not native-initialized
++            // yet (Android 15, Infinix X6728B). The unguarded getForProfile
++            // throws IllegalStateException there; archived tabs are
++            // unusable before the profile is valid, so a static zero
++            // supplier feeds the toolbar until it is.
++            NonNullObservableSupplier<Integer> archivedTabCountSupplier =
++                    (profile != null && profile.isNativeInitialized()
++                            && !profile.shutdownStarted())
++                    ? ArchivedTabModelOrchestrator.getForProfile(profile)
++                              .getTabCountSupplier()
++                    : ObservableSuppliers.createNonNull(0);
+             ContextMenuPopulatorFactory contextMenuPopulatorFactory =
+                     new ChromeContextMenuPopulatorFactory(
+                             /* itemDelegate= */ null,
+@@ -5000,8 +5000,16 @@
+                 : null;
+     }
+ 
+-    private QuickDeleteController createQuickDeleteController() {
+-        Profile profile = mTabModelProfileSupplier.get();
++    private @Nullable QuickDeleteController createQuickDeleteController() {
++        Profile profile = mTabModelProfileSupplier.get();
++        // AEGIS (patch 214): the quick-delete dialog touches the archived
++        // orchestrator; on an invalid profile it is unusable - return
++        // null instead of crashing (caller is null-guarded).
++        if (profile == null || !profile.isNativeInitialized()
++                || profile.shutdownStarted()) {
++            return null;
++        }
++        return new QuickDeleteController(
+         return new QuickDeleteController(
+                 this,
+                 new QuickDeleteDelegateImpl(profile.getOriginalProfile(), mTabSwitcherSupplier),
+@@ -4821,7 +4821,12 @@
+                         QuickDeleteMetricsDelegate.QuickDeleteAction.MENU_ITEM_CLICKED);
+             }
+ 
+-            createQuickDeleteController().showDialog();
++            // AEGIS (patch 214): null when the profile is not yet valid -
++            // the dialog cannot be built then; nothing to show.
++            QuickDeleteController aegisQuickDelete = createQuickDeleteController();
++            if (aegisQuickDelete != null) {
++                aegisQuickDelete.showDialog();
++            }
+         } else if (id == R.id.ntp_customization_id) {
+             openCustomizeChrome();
+         } else if (id == R.id.menu_item_content_filter_help_center_id) {
+@@ -5963,12 +5963,22 @@
+ 
+     private void initiateArchivedTabsAutoDeletePromoManager() {
+         if (mArchivedTabsAutoDeletePromoManager != null) return;
+-        if (!ChromeSharedPreferences.getInstance()
+-                .readBoolean(
+-                        ChromePreferenceKeys.TAB_DECLUTTER_AUTO_DELETE_DECISION_MADE,
+-                        /* defaultValue= */ false)) {
+-            ArchivedTabModelOrchestrator orchestrator =
+-                    ArchivedTabModelOrchestrator.getForProfile(mTabModelProfileSupplier.get());
++        if (!ChromeSharedPreferences.getInstance()
++                .readBoolean(
++                        ChromePreferenceKeys.TAB_DECLUTTER_AUTO_DELETE_DECISION_MADE,
++                        /* defaultValue= */ false)) {
++            // AEGIS (patch 214): see initializeToolbarManager -
++            // defer the promo until the profile is valid; a later
++            // call (menus re-open, tabs sheet) initializes it.
++            Profile aegisPromoProfile = mTabModelProfileSupplier.get();
++            if (aegisPromoProfile == null
++                    || !aegisPromoProfile.isNativeInitialized()
++                    || aegisPromoProfile.shutdownStarted()) {
++                return;
++            }
++            ArchivedTabModelOrchestrator orchestrator =
++                    ArchivedTabModelOrchestrator.getForProfile(
++                            aegisPromoProfile);
+             mArchivedTabsAutoDeletePromoManager =
+                     new ArchivedTabsAutoDeletePromoManager(
+                             ChromeTabbedActivity.this,
+@@ -3009,9 +3009,24 @@
+                 // Hub search will allow archived tabs to be passed through here. In this case, CTA
+                 // should be warm and be in a PAUSED state in the background. This is best-effort
+                 // and may fail if that's not the case.
+-                ArchivedTabModelOrchestrator archivedOrchestrator =
+-                        ArchivedTabModelOrchestrator.getForProfile(mTabModelProfileSupplier.get());
+-                @Nullable TabModel archivedTabModel = archivedOrchestrator.getTabModel();
++                // AEGIS (patch 214): upstream marks this best-effort path
++                // "may fail if that's not the case" - on an invalid profile
++                // getForProfile throws. Fall back to the standard restore.
++                Profile aegisBringProfile = mTabModelProfileSupplier.get();
++                ArchivedTabModelOrchestrator archivedOrchestrator =
++                        (aegisBringProfile != null
++                                && aegisBringProfile.isNativeInitialized()
++                                && !aegisBringProfile.shutdownStarted())
++                        ? ArchivedTabModelOrchestrator.getForProfile(
++                                  aegisBringProfile)
++                        : null;
++                if (archivedOrchestrator == null) {
++                    mTabModelOrchestrator.tryToRestoreTabStateForId(
++                            tabIdToBringToFront);
++                    break;
++                }
++                @Nullable TabModel archivedTabModel =
++                        archivedOrchestrator.getTabModel();
+                 @Nullable Tab archivedTab =
+                         archivedTabModel == null
+                                 ? null
