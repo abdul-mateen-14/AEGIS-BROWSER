@@ -105,6 +105,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-7 15:4xZ — #200 RED = 220 编译错（WebContents 符号名）+ patch 221（APK #201 @ c3d36f3）：**
+- #200 @ 3296558 failure：javac `AegisDockView.java:196 cannot find
+  symbol: isBeingDestroyed() / interface WebContents`。220 的守卫用了我
+  假设的符号；对上游
+  content_public/browser/WebContents.java 核对 = 该分支只暴露
+  `boolean isDestroyed()`。gen_220 目检拦了 2 个错但漏了这个 = 第三错。
+  （crash 修复逻辑本身没问题；#199 的崩溃证据与判定不变。）
+- patch 221 = 196 行守卫 `.isBeingDestroyed()` → `.isDestroyed()`。
+  hunk 锚 = 220 应用后的文本 → 新鲜树（220→221）与 banked 树（#200 的
+  构建树被 bank，老 220 已在其上）落点一致。grep 树确认无其他
+  isBeingDestroyed 使用。143/143 严格 preflight + GATE。
+- **APK #201** = @ c3d36f3 dispatched。判定不变：trail 应见
+  'bgplay: inject/skip' crumb；无 crumb 的年轻死亡 = 另有死点。
+- **Windows lane：WIN #98 @ b028261 = SUCCESS**（Aegis Windows x64
+  首个完整包）。APK lane 本 turn 汇总：#199 GREEN（219 生效但网站加载
+  竞态仍在）、#200 RED（编译）、#201 = 220+221 = 竞态修复的完整版。
 **UPDATE ~Dec-7 14:4xZ — 用户指认真凶：209 后台播放注入竞态 + patch 220（APK #200 @ 3296558）：**
 - trail 3 文件（14:02Z）+ 截图：用户已在 #199（'historical: pre-settle
   skip' + 'onResume: foreground-gain' crumb = 219 生效）。fresh profile
