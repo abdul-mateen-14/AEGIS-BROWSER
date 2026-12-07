@@ -1,0 +1,53 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -6111,8 +6111,18 @@
+      */
+     private void aegisHookArchivedHistorical() {
+         if (mAegisHistoricalArchivedHooked) {
+             return;
+-        }
++        }
++        // AEGIS (patch 219): fix of the 218 bug - the compositor call
++        // path had no settled check, so getForProfile ran in the async
++        // post-UI window on a borderline cold profile (the #198 trail
++        // shows "archived historical hooked (warm)" at +2.4s, BEFORE
++        // dock-install). No orchestrator contact until settled.
++        if (!mAegisStartupSettled) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "historical: pre-settle skip");
++            return;
++        }
+         if (mHistoricalTabModelObserver == null) {
+             return;
+         }
+@@ -5893,6 +5893,8 @@
+     @Override
+     public void onStop() {
+-        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onStop")) {
++        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onStop")) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "onStop: foreground-lost");
+             super.onStop();
+             if (mSendTabToSelfGestureDetector != null) {
+                 mSendTabToSelfGestureDetector.stop();
+@@ -5903,6 +5903,8 @@
+     @Override
+     public void onPause() {
+-        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onPause")) {
++        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onPause")) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "onPause: foreground-lost");
+ 
+             // isColdStart() relies on {@link SimpleStartupForegroundSessionDetector} and the
+             // session is discarded during AsyncInitializationActivity's onPause so the metric has
+@@ -5921,6 +5921,8 @@
+     @Override
+     public void onResume() {
+-        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onResume")) {
++        try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onResume")) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "onResume: foreground-gain");
+             super.onResume();
+         }
+     }
