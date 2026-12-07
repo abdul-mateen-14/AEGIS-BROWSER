@@ -105,6 +105,33 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-7 14:4xZ — 用户指认真凶：209 后台播放注入竞态 + patch 220（APK #200 @ 3296558）：**
+- trail 3 文件（14:02Z）+ 截图：用户已在 #199（'historical: pre-settle
+  skip' + 'onResume: foreground-gain' crumb = 219 生效）。fresh profile
+  三连冷启动（14:02:04/16/22）全在 ~5-7s 内死；用户流程 = 清数据 → 打开
+  → 设置里见 'Store write failed: insert: no working store bridge'
+  toast（AegisPasswordsSettings:677/712 = 189 fail-soft 路径在工作，=
+  清数据后 Aegis ID 未登录的会话态，**不是崩溃源**）→ 回主页点 aegis
+  search 网站快捷方式 → 又崩。
+- **实锤根因（用户两轮直觉全对）**：patch 209（r183 请求）在
+  AegisDockView 的 TabObserver.onUrlUpdated **内联**
+  `tab.getWebContents().evaluateJavaScript(BACKGROUND_PLAYBACK_JS, null)`
+  = 导航回调与 WebContents 销毁竞态 → 浏览器进程 UAF/SIGSEGV（无 trap
+  文件）。全时间线对齐：fresh 冷启动死于首个 URL update（~5-7s）、#197
+  浏览中死于 35-73s（每次导航）、两个长命会话（95 分钟闲置、设置页逗留）
+  恰好都没导航。r163 无此代码。之前 #194-#199 的 orchestrator 修复全对
+  但不完整——orchestrator 死亡与注入竞态死亡叠加。
+- patch 220 = 注入改脱离回调（500ms postDelayed）+ 每 URL 一次
+  （mBgPlayInjectedUrls 去重）+ Tab.isDestroyed() 与
+  WebContents.isBeingDestroyed() 双守卫 + lambda 内 Throwable catch +
+  'bgplay: inject/skip' crumb。204（blink 媒体选项，Brave 2017 老补丁）
+  保留不动。gen 初版 2 bug（field hunk 错锚、getSpec NPE）= 目检拦截。
+  142/142 严格 preflight + GATE。
+- **APK #200** = @ 3296558 dispatched。判定：任何会话死亡前 trail 应有
+  'bgplay: inject/skip' crumb；无 crumb 的年轻死亡 = 另有死点（回退顺序：
+  先看导航序列 crumb）。密码同步 = 重新登录 Aegis ID 即恢复。
+- 仓库本 turn 又回滚 1 次（第 3 次）→ 恢复 e60254f。WIN #98 仍
+  in_progress（09:40Z 起，5h+，Windows lane 历来慢）。
 **UPDATE ~Dec-7 12:0xZ — #198 RED = 218 hook bug（自伤）+ 用户网站嫌疑核验 + patch 219（APK #199 @ 9c1d698）：**
 - trail 2 文件（11:12Z）：'archived historical hooked (warm)' 在 +2.4s =
   **早于 dock-install（+2.8s）** → gen_218 给 initializeCompositor 加的
