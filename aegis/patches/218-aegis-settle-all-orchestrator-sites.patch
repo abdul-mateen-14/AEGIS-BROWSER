@@ -1,0 +1,83 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -948,10 +948,12 @@
+             // For saving non-incognito tab closures for Recent Tabs.
+             mHistoricalTabModelObserver =
+                     new HistoricalTabModelObserver(mTabModelSelector.getModel(false));
+-            mHistoricalTabModelObserver.addSecondaryTabModelSupplier(
+-                    ArchivedTabModelOrchestrator.getForProfile(
+-                                    mTabModelSelector.getCurrentModel().getProfile())
+-                            ::getTabModel);
++            // AEGIS (patch 218): this getForProfile ran in the async
++            // post-UI window - the exact slot where #197 still died
++            // (~1s after toolbar-hidden) once 217 moved the promo out
++            // of the way. Register the archived supplier at settle time
++            // (aegisHookArchivedHistorical) instead.
++            aegisHookArchivedHistorical();
+ 
+             // Defer creation of this helper so it triggers after TabModel observers.
+             mUndoRefocusHelper =
+@@ -6099,4 +6099,36 @@
+ 
+-private boolean mAegisStartupSettled;
++private boolean mAegisStartupSettled;
++
++private boolean mAegisHistoricalArchivedHooked;
++
++    /**
++     * AEGIS (patch 218): registers the archived tab-model supplier for
++     * Recent Tabs. Called from the settle lambda (warm, +60s) and from
++     * initializeCompositor in case it runs late; idempotent by flag.
++     */
++    private void aegisHookArchivedHistorical() {
++        if (mAegisHistoricalArchivedHooked) {
++            return;
++        }
++        if (mHistoricalTabModelObserver == null) {
++            return;
++        }
++        Profile aegisHistProfile =
++                mTabModelSelector.getCurrentModel() != null
++                        ? mTabModelSelector.getCurrentModel().getProfile()
++                        : null;
++        if (aegisHistProfile == null || !aegisHistProfile.isNativeInitialized()
++                || aegisHistProfile.shutdownStarted()) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "historical: profile not ready at settle");
++            return;
++        }
++        mAegisHistoricalArchivedHooked = true;
++        org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                "archived historical hooked (warm)");
++        mHistoricalTabModelObserver.addSecondaryTabModelSupplier(
++                ArchivedTabModelOrchestrator.getForProfile(aegisHistProfile)
++                        ::getTabModel);
++    }
+ 
+     private void initiateArchivedTabsAutoDeletePromoManager() {
+@@ -1722,4 +1722,5 @@
+                                     }
+-                                    mAegisStartupSettled = true;
++                                    mAegisStartupSettled = true;
++                                    aegisHookArchivedHistorical();
+                                     org.chromium.chrome.browser.aegis
+                                             .AegisCrashTrap.breadcrumb(
+@@ -3061,6 +3061,6 @@
+                         (aegisBringProfile != null
+                                 && aegisBringProfile.isNativeInitialized()
+-                                && !aegisBringProfile.shutdownStarted())
++                                && !aegisBringProfile.shutdownStarted() && mAegisStartupSettled)
+                         ? ArchivedTabModelOrchestrator.getForProfile(
+                                   aegisBringProfile)
+                         : null;
+@@ -5135,7 +5135,7 @@
+         // orchestrator; on an invalid profile it is unusable - return
+         // null instead of crashing (caller is null-guarded).
+-        if (profile == null || !profile.isNativeInitialized()
+-                || profile.shutdownStarted()) {
++        if (profile == null || !profile.isNativeInitialized()
++                || profile.shutdownStarted() || !mAegisStartupSettled) {
+             return null;
+         }
+         return new QuickDeleteController(
