@@ -1,0 +1,66 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -133,7 +133,11 @@
+     private @Nullable Tab mObservedTab;
+     /** AEGIS (patch 167): hosts the lookalike warning already fired for. */
+-    private final java.util.HashSet<String> mWarnedLookalikes =
+-            new java.util.HashSet<String>();
++    private final java.util.HashSet<String> mWarnedLookalikes =
++            new java.util.HashSet<String>();
++    /** AEGIS (patch 220): URLs the background-playback shim was
++     *  already injected into - one shot per page. */
++    private final java.util.HashSet<String> mBgPlayInjectedUrls =
++            new java.util.HashSet<String>();
+     /** Last seen content offset (physical px); drives scroll direction. */
+     private int mLastContentOffsetY;
+     private boolean mHasContentOffset;
+@@ -168,11 +168,44 @@
+                     // tab hides; report visible and swallow the
+                     // visibility events so audio keeps playing while
+                     // the browser is backgrounded. Idempotent per page.
+-                    if (tab.getWebContents() != null) {
+-                        tab.getWebContents().evaluateJavaScript(
+-                                BACKGROUND_PLAYBACK_JS, null);
+-                    }
++                    // AEGIS (patch 220): the inline injection here
++                    // raced WebContents teardown during navigation -
++                    // the #197/#199 page-load SIGSEGVs (no trap file
++                    // = native death; every long-lived session never
++                    // navigated). Inject on a detached looper turn,
++                    // once per URL, with destruction guards.
++                    final Tab aegisBpTab = tab;
++                    final String aegisBpUrl =
++                            tab.getUrl() == null
++                                    ? ""
++                                    : tab.getUrl().getSpec();
++                    if (mBgPlayInjectedUrls.add(aegisBpUrl)) {
++                        new android.os.Handler(
++                                android.os.Looper.getMainLooper())
++                                .postDelayed(() -> {
++                                    try {
++                                        if (aegisBpTab.isDestroyed()) {
++                                            return;
++                                        }
++                                        if (aegisBpTab.getWebContents() != null
++                                                && !aegisBpTab.getWebContents()
++                                                        .isBeingDestroyed()) {
++                                            org.chromium.chrome.browser.aegis
++                                                    .AegisCrashTrap.breadcrumb(
++                                                    "bgplay: inject");
++                                            aegisBpTab.getWebContents()
++                                                    .evaluateJavaScript(
++                                                            BACKGROUND_PLAYBACK_JS,
++                                                            null);
++                                        }
++                                    } catch (Throwable t) {
++                                        org.chromium.chrome.browser.aegis
++                                                .AegisCrashTrap.breadcrumb(
++                                                "bgplay: skip: " + t);
++                                    }
++                                }, 500);
++                    }
+                     } catch (Throwable t) {
+                         org.chromium.chrome.browser.aegis.AegisCrashTrap
+                                 .breadcrumb("onUrlUpdated threw: " + t);
+                     }
