@@ -104,6 +104,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   'promo-skip: startup window' + 存活 → 实锤；toolbar-hidden 后仍死 →
   收敛回 213 前的基线再做窗口对齐。
 
+
+**UPDATE ~Dec-7 10:0xZ — #197 仍 RED（217 生效但暴露下一站点）+ patch 218（APK #198 @ 509ed6c）：**
+- trail 实锤 5 文件：每冷启动 toolbar-hidden 后 +2ms 火了
+  **'promo-skip: startup window'** = 217 已装上且 v3 门工作正常；死亡仍在
+  ~1s 后，且 finds 臂 crumb 与 +60s settle lambda crumb 都没火 → 死点
+  在别处。
+- 全链扫描（139 树）：orchestrator 引用只存在于 CTA；217 未门控的站点 =
+  **initializeCompositor:950**（stock 156 的 HistoricalTabModelObserver
+  二级 supplier，无守卫、异步 post-UI = 恰好落在死亡时间窗）、
+  processUrlViewIntent bring-to-front（214 弱守卫）、quickdelete（214 弱
+  守卫）。#194-#196 时代 promo 臂先死把它遮住了；217 挪开 promo 后暴露。
+- **更正记录**：stock 156 CTA 一直有这 6 个调用点（此前"r163 零引用"是
+  反混淆反编译的伪象——grep 的是混淆前的类名）。r163 稳定不是因为"没有
+  调用点"，而是健康设备上 lease 检查能过；回归 = 209-213 波次后这台设备
+  冷启动达到的边缘 profile 状态。
+- patch 218 = 完整 r163 语义：aegisHookArchivedHistorical()（幂等 flag +
+  crumb，settle lambda 与 initializeCompositor 双入口）、bring-to-front
+  三元条件 && mAegisStartupSettled、quickdelete 守卫
+  || !mAegisStartupSettled。settle 前零 orchestrator 接触。初版 hunk4/5
+  会复制上下文行 = 目检拦截修正。140/140 严格 preflight + GATE。
+- **APK #198** = @ 509ed6c queued。判定语义：存活 = 实锤 +
+  'archived historical hooked (warm)' crumb 出现；仍死 = 死点在
+  orchestrator 之外（回 213 基线做窗口对齐）。
+- Windows lane：用户点名"很久没跑" → WIN #98 已 dispatch（b028261，
+  in_progress）。上次 WIN 构建停在 #97/97768d1（Dec-5，210 时代）。
 **UPDATE ~Dec-6 late — #194 原生死亡已根因（APK #195 @ 14df964 重发）：**
 - 现象：5 个 trail 文件 = 每次启动 launch → dock-install → toolbar-hidden
   后即死；**无 crash-trap 文件、无 SAFE MODE 计数** → 不是 Java 异常
