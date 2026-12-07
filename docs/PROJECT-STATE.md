@@ -118,8 +118,13 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   isBeingDestroyed 使用。143/143 严格 preflight + GATE。
 - **APK #201** = @ c3d36f3 dispatched。判定不变：trail 应见
   'bgplay: inject/skip' crumb；无 crumb 的年轻死亡 = 另有死点。
-- **Windows lane：WIN #98 @ b028261 = SUCCESS**（Aegis Windows x64
-  首个完整包）。APK lane 本 turn 汇总：#199 GREEN（219 生效但网站加载
+- **Windows lane：WIN #98 @ b028261 = SUCCESS**（编译层绿，artifacts=0）。job log：BUILD_REASON=cap —— ninja
+  11:02→15:12 被 6h job 上限截停，构建树 banked（4h15m 编译成果
+  保留）。artifacts 步骤因 BUILD_DONE!=1 全部 skipped（该 lane 无
+  fail-loudly 步骤，cap 停也标 success = 有误导性）。已重派 WIN
+  （增量续跑，剩余 ~1-2h 内应完成出包），并顺带重派 LINUX #75
+  （上轮 #74 = 老链 48a6d52；本轮 = 220+221 修复链）。APK lane 本
+  turn 汇总：#199 GREEN（219 生效但网站加载竞态仍在）、#200 RED（编译）、#201 = 220+221 = 竞态修复的完整版。APK lane 本 turn 汇总：#199 GREEN（219 生效但网站加载
   竞态仍在）、#200 RED（编译）、#201 = 220+221 = 竞态修复的完整版。
 **UPDATE ~Dec-7 14:4xZ — 用户指认真凶：209 后台播放注入竞态 + patch 220（APK #200 @ 3296558）：**
 - trail 3 文件（14:02Z）+ 截图：用户已在 #199（'historical: pre-settle
