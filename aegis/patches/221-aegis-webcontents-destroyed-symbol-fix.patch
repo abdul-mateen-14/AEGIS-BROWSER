@@ -1,0 +1,10 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -194,5 +194,5 @@
+                                         if (aegisBpTab.getWebContents() != null
+                                                 && !aegisBpTab.getWebContents()
+-                                                        .isBeingDestroyed()) {
++                                                        .isDestroyed()) {  // AEGIS (221): WebContents exposes only isDestroyed()
+                                             org.chromium.chrome.browser.aegis
+                                                     .AegisCrashTrap.breadcrumb(
