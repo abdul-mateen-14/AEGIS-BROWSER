@@ -1,0 +1,54 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1770,8 +1770,9 @@
+             if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()
+                     && FindsFeatures.sChromeFinds.isEnabled()) {
+                 aegisPostWhenProfileValid(
+-                        originalProfile, () -> initFindsManager(originalProfile), 0);
++                        // AEGIS (patch 216): see aegisInitFindsManagerWhenWarm -
++                        originalProfile, () -> aegisInitFindsManagerWhenWarm(originalProfile), 0);
+             }
+         }
+     }
+ 
+@@ -4235,8 +4235,9 @@
+             if (FindsFeatures.sChromeFinds.isEnabled()) {
+                 // AEGIS (patch 215): see aegisPostWhenProfileValid.
+                 aegisPostWhenProfileValid(
+-                        originalProfile, () -> initFindsManager(originalProfile), 0);
++                        // AEGIS (patch 216): see aegisInitFindsManagerWhenWarm.
++                        originalProfile, () -> aegisInitFindsManagerWhenWarm(originalProfile), 0);
+             }
+             if (ChromeFeatureList.isEnabled(ChromeFeatureList.GROUP_SUGGESTION_SERVICE)) {
+                 initGroupSuggestionsPromotionCoordinator();
+             }
+@@ -4300,4 +4300,28 @@
+                         100);
+     }
++
++    /**
++     * AEGIS (patch 216): cold starts never reached initFindsManager before
++     * patch 214 (the r191 ISE killed the tail first), and #194/#195 died
++     * natively ~1s after 'toolbar-hidden' with the profile already valid -
++     * FindsService.getForProfile is the one JNI-touching call in the
++     * startup tail, and stock never exercised it on a cold start of this
++     * device (warm sessions ran it fine for the lifetime of #191). Run it
++     * once the browser is fully warmed instead, with a breadcrumb so the
++     * trail shows the handoff and pins the site if it still crashes.
++     */
++    private void aegisInitFindsManagerWhenWarm(final Profile profile) {
++        new android.os.Handler(android.os.Looper.getMainLooper())
++                .postDelayed(
++                        () -> {
++                            if (isFinishing() || isDestroyed()) {
++                                return;
++                            }
++                            org.chromium.chrome.browser.aegis.AegisCrashTrap
++                                    .breadcrumb("finds-init: warm attempt");
++                            initFindsManager(profile);
++                        },
++                        8000);
++    }
+ 
+     /**
