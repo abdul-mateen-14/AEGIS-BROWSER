@@ -1,0 +1,65 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -6077,6 +6077,20 @@
+     }
+ 
+-    private void initiateArchivedTabsAutoDeletePromoManager() {
++private boolean mAegisStartupSettled;
++
++    private void initiateArchivedTabsAutoDeletePromoManager() {
++        // AEGIS (patch 217): r163 semantics - the orchestrator must not be
++        // reached during the startup window. profile.h() (patch 214) is
++        // weaker than the orchestrator's own readiness requirements; the
++        // borderline states it lets through die natively with no trap file
++        // (#194/#195/#196: dead ~1s after toolbar-hidden). Wait for the
++        // +60s settle marker - the warm path is proven by months of warm
++        // sessions on #191.
++        if (!mAegisStartupSettled) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "promo-skip: startup window");
++            return;
++        }
+         if (mArchivedTabsAutoDeletePromoManager != null) return;
+         if (!ChromeSharedPreferences.getInstance()
+                 .readBoolean(
+@@ -1502,5 +1502,8 @@
+                     (profile != null && profile.isNativeInitialized()
+                             && !profile.shutdownStarted())
+-                    ? ArchivedTabModelOrchestrator.getForProfile(profile)
++                // AEGIS (patch 217): same startup-window rule as v3() - the
++                // chip reads 0 until the +60s settle marker (cosmetic cost,
++                // stability first).
++                    && mAegisStartupSettled ? ArchivedTabModelOrchestrator.getForProfile(profile)
+                               .getTabCountSupplier()
+                     : ObservableSuppliers.createNonNull(0);
+@@ -1710,4 +1710,21 @@
+                                 60000);
++                // AEGIS (patch 217): once settled (+60s), the orchestrator
++                // and finds paths are warm - the proven-safe state. Run the
++                // promo and finds inits here instead of at startup.
++                new android.os.Handler(android.os.Looper.getMainLooper())
++                        .postDelayed(
++                                () -> {
++                                    if (isFinishing() || isDestroyed()) {
++                                        return;
++                                    }
++                                    mAegisStartupSettled = true;
++                                    org.chromium.chrome.browser.aegis
++                                            .AegisCrashTrap.breadcrumb(
++                                            "settle-time promo+finds attempt");
++                                    initiateArchivedTabsAutoDeletePromoManager();
++                                    aegisInitFindsManagerWhenWarm(originalProfile);
++                                },
++                                60000);
+             }
+ 
+             // Deliberately not deferred to onDeferredStartup(): this timestamp is not just a
+@@ -1772,5 +1772,6 @@
+                 aegisPostWhenProfileValid(
+                         // AEGIS (patch 216): see aegisInitFindsManagerWhenWarm -
+-                        originalProfile, () -> aegisInitFindsManagerWhenWarm(originalProfile), 0);
++                        originalProfile,
++                        () -> org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb("finds: deferred to settle"), 0);
+             }
+         }
