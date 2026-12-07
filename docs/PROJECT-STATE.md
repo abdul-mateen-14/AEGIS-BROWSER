@@ -105,6 +105,30 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-7 12:0xZ — #198 RED = 218 hook bug（自伤）+ 用户网站嫌疑核验 + patch 219（APK #199 @ 9c1d698）：**
+- trail 2 文件（11:12Z）：'archived historical hooked (warm)' 在 +2.4s =
+  **早于 dock-install（+2.8s）** → gen_218 给 initializeCompositor 加的
+  hook 调用没带 settled 门 → compositor 异步 post-UI 窗口对边缘冷档调
+  getForProfile = 同款 lease 死亡，只是换了 crumb。218 修掉的门控站点
+  又自己开了一个。死 ~4s/次 ×2。
+- 同 trail 重要旁证：#197 上 09:34:38 冷启动 **存活 95 分钟**（09:37:25
+  warm resume 无新进程 crumb，无死亡）→ 217 门控生效后浏览器可以完全
+  正常长跑；死是间歇性/特定触发，不是每次必死。
+- 用户嫌疑核验（用户指认：YouTube 可见性（三星浏览器式）+ 错误页改动，
+  "其他都一样、与标签无关"）：**195 yt-embedded-ads = V8 setter 陷阱
+  （blink renderer）、189-8/209 neterror.html = renderer 侧 HTML、
+  204 background-audio-playback = blink renderer 媒体选项（三星式后台
+  播放）— 全部 renderer 侧，杀不了浏览器进程**（renderer 死 = 标签页
+  错误页，不是 APP 重启）。排除为进程死根因；但 204 改变后台驻留模式，
+  保留为交互协变量。
+- patch 219 = (a) hook 加 !mAegisStartupSettled 早退（218 bug 的实锤
+  修复；settle lambda 先置 flag 再调 = 注册仍发生在 +60s 暖态）；
+  (b) onPause/onResume/onStop 加 crumb（foreground-gain/lost）→ 下一轮
+  trail 直接判死点与后台切换的相关性。141/141 严格 preflight + GATE。
+- **APK #199** = @ 9c1d698 in_progress。判定：存活 =
+  'historical: pre-settle skip' crumb + 无 'archived historical hooked'
+  直到 +60s；死亡则看 crumb 前后有没有 onPause/onResume（204 交互）。
+- Windows lane：WIN #98 仍 in_progress（09:40Z 起）。
 **UPDATE ~Dec-7 10:0xZ — #197 仍 RED（217 生效但暴露下一站点）+ patch 218（APK #198 @ 509ed6c）：**
 - trail 实锤 5 文件：每冷启动 toolbar-hidden 后 +2ms 火了
   **'promo-skip: startup window'** = 217 已装上且 v3 门工作正常；死亡仍在
