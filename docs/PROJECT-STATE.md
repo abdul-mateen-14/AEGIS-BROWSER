@@ -82,6 +82,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   核对 137/138，不对就 reset --hard origin/main；/tmp 的取证产物会被
   清空，取证物（APK/mapping/反编译）放 forensics/。
 
+**UPDATE ~Dec-7 07:4xZ — r163 实锤解码 + patch 217（APK #197 @ c1cbcd0）：**
+- 用户锚点："r163 最稳定" → 实证：run #163 = 46583574878 GREEN e55e9b7
+  (Dec-1 05:31Z)，release r163 APK 下载反编译：**CTA 里
+  ArchivedTabModelOrchestrator / promo / initFindsManager 引用 = 零** —
+  稳定基线从不在启动期碰 orchestrator。
+- r191 崩溃栈用 #195 mapping 精确解码：r(:402)=createTabSwitcherPane/
+  尾部区间、u3(:22)=initiateArchivedTabsAutoDeletePromoManager(v3)、
+  gg0.l=orchestrator lease lambda（lambda$acquireLease$1）、vb.B=严格就绪
+  校验。**214 的 profile.h() 预检比 orchestrator 自身要求弱** — 边缘冷档
+  通过 Java 守卫、死在原生 lease 路径（无 trap 文件、toolbar-hidden 后
+  ~1s、早于任何 215/216 延迟臂）。215/216 修错了臂。
+- patch 217 = 完整 r163 语义：mAegisStartupSettled 由 213 settle 定时器旁
+  第二个 +60s postDelayed 置位；v3() 未 settle 早退 + 'promo-skip:
+  startup window' crumb（覆盖尾部臂与 pane-factory 内联调用）；toolbar
+  归档计数 chip settle 前恒 0（外观代价）；尾部 216 finds 臂换成
+  breadcrumb；settle 时 lambda 热身态跑 promo+finds。139/139 严格
+  preflight + GATE 21 files clean；hunk 1 初版重复签名 + 忘设 flag = 目检
+  拦截修正。
+- **APK #197** = dispatch 07:36Z @ c1cbcd0。判定：trail 见
+  'promo-skip: startup window' + 存活 → 实锤；toolbar-hidden 后仍死 →
+  收敛回 213 前的基线再做窗口对齐。
+
 **UPDATE ~Dec-6 late — #194 原生死亡已根因（APK #195 @ 14df964 重发）：**
 - 现象：5 个 trail 文件 = 每次启动 launch → dock-install → toolbar-hidden
   后即死；**无 crash-trap 文件、无 SAFE MODE 计数** → 不是 Java 异常
