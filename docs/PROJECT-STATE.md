@@ -58,6 +58,30 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
 
+**UPDATE ~Dec-7 早 — #195 仍死、假说修正、patch 216（APK #196 @ 8cbd257）：**
+- 新 trail（4 个，3 次启动）：同样死在 toolbar-hidden 后 ~1s，**无任何
+  startup-tail breadcrumb**。215 的 crumb 只在 profile invalid 时打——
+  没有 = profile 在尾部时已 valid，尾部内联执行完 → 死点在尾部内部，
+  不是 invalid-profile 路径。214+215 确实消掉了 r191 ISE（无 trap 文件）。
+- 树取证纠错：ArchivedTabModelOrchestrator / promo / FindsService **全是
+  上游 156 类**（chrome_java_sources.gni 有、chain 无 patch 触碰其文件；
+  之前"tree 缺文件=第二源通道"是误报，restore_tree.py 只是 ninja 缓存
+  校验器）。我们的 patch 只改了 CTA 调用点。
+- 关键时序：#191 冷启动全部死在 promo ISE（Java，trap 有文件）→ 尾部的
+  initFindsManager **在这台设备上从未在冷启动跑过**；warm 会话跑了
+  一辈子都好。#194 起冷启动首次到达 finds init = 尾部唯一 JNI 调用 →
+  原生死（无 trap）→ 与 #194/#195 无声死完全吻合。
+- patch 216 = aegisInitFindsManagerWhenWarm：+8s 主线程 postDelayed，
+  isFinishing/isDestroyed 守卫，调用前打 'finds-init: warm attempt'
+  breadcrumb。两个尾部调用点 = 215 有效性门 → 216 热身延迟。下一轮
+  trail：crumb 后紧跟死亡 = 实锤 finds；活着 = 出包即用、功能延迟落地。
+  链 138/138 严格 + GATE + 三区块目检。
+- **APK #196** = 47750102332 @ 8cbd257。
+- 流程教训（本 turn）：sandbox recycle 两次把 download/aegis-repo 回滚到
+  54-patch 旧快照——每次仓库操作前必须 `ls aegis/patches/*.patch | wc -l`
+  核对 137/138，不对就 reset --hard origin/main；/tmp 的取证产物会被
+  清空，取证物（APK/mapping/反编译）放 forensics/。
+
 **UPDATE ~Dec-6 late — #194 原生死亡已根因（APK #195 @ 14df964 重发）：**
 - 现象：5 个 trail 文件 = 每次启动 launch → dock-install → toolbar-hidden
   后即死；**无 crash-trap 文件、无 SAFE MODE 计数** → 不是 Java 异常
