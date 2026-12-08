@@ -1,0 +1,48 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1724,11 +1724,9 @@
+                                     }
+                                     mAegisStartupSettled = true;
+                                     aegisHookArchivedHistorical();
+-                                    org.chromium.chrome.browser.aegis
+-                                            .AegisCrashTrap.breadcrumb(
+-                                    org.chromium.chrome.browser.aegis
+-                                            .AegisCrashTrap.breadcrumb(
+-                                            "settle: hook only (222"
+-                                                    + " parked promo+finds)");
++                                    org.chromium.chrome.browser.aegis
++                                            .AegisCrashTrap.breadcrumb(
++                                            "settle: hook only (222"
++                                                    + " parked promo+finds)");
+                                 },
+                                 60000);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -194,22 +194,8 @@
+                                         if (aegisBpTab.getWebContents() != null
+                                                 && !aegisBpTab.getWebContents()
+                                                         .isDestroyed()) {  // AEGIS (221): WebContents exposes only isDestroyed()
+-                                            org.chromium.chrome.browser.aegis
+-                                                    .AegisCrashTrap.breadcrumb(
+-                                            // AEGIS (patch 222):
+-                                            // PARKED. 220 de-raced
+-                                            // the injection itself,
+-                                            // but #201 still died
+-                                            // 6-20s after a clean
+-                                            // inject on page loads;
+-                                            // the visibility shim
+-                                            // (209) + background
+-                                            // media (204) stay
+-                                            // suspended until the
+-                                            // page-load killer is
+-                                            // caught.
+-                                            org.chromium.chrome.browser.aegis
+-                                                    .AegisCrashTrap.breadcrumb(
+-                                                    "bgplay: parked by 222");
++                                            org.chromium.chrome.browser.aegis
++                                                    .AegisCrashTrap.breadcrumb(
++                                                    "bgplay: parked by 222");
+                                         }
+                                     } catch (Throwable t) {
