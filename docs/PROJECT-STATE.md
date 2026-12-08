@@ -105,6 +105,21 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-8 ~17:0xZ — #202 RED = 222 两处语句锚错位 + patch 223 修复（APK #203 @ 9570a7c）：**
+- #202 javac：CTA:1732 与 AegisDockView:213 `\')\' or \',\' expected`。
+  根因 = gen_222 的 hunk 1/3 只替换了多行 breadcrumb 语句的尾行，保留
+  的上下文里 `org…aegis / .AegisCrashTrap.breadcrumb(` 前缀悬在新生
+  语句之前。**同类错第 3 次**（219 的 XAegisCrashTrap、220 的
+  isBeingDestroyed、222 的悬空前缀）→ 新增 scripts/java_sanity.py
+  门禁：字面量先剥离、注释后剥离的括号/花括号平衡 + 悬空前缀模式
+  检查（自校验时还抓出检查器自己的 `https://` 假注释 bug）。
+- patch 223 = 两个破损块 → 干净单调用（锚 = 222 应用后文本）。
+  145/145 preflight + GATE + sanity PASS。push 9570a7c。
+- **APK #203** 与 **Linux #77** 已派发（#76 被 cancelled，原因不明，
+  直接重派）。WIN #100 = 第 3 轮 in_progress @ 6db23f6（未含 223；
+  223 只修编译锚，下轮 Windows 会带上）。
+- 判定不变：#203 装机后 A 类死亡应消失（无 finds crumb）；B/C 类若
+  仍死且 trail 无 bgplay crumb = 第三个死点待抓。
 **UPDATE ~Dec-8 ~15:5xZ — #201 trail：finds-init 与 bgplay 仍死 → patch 222 停用两条线（APK #202 @ 6db23f6）+ Linux 版本钉死 + Windows 第 3 轮：**
 - #201 trail 3 份（Dec-8 14:50-14:53Z）：**所有 218/219/220 机制都在正常
   工作**（pre-settle skip ✓、settle 才 hook ✓、'bgplay: inject' 干净落地
