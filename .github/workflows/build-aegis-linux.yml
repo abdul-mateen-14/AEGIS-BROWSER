@@ -90,8 +90,11 @@ jobs:
           if [ -n "${{ github.event.inputs.chromium_version }}" ]; then
             VERSION="${{ github.event.inputs.chromium_version }}"
           else
-            VERSION=$(curl -s "https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions?pageSize=1" \
-              | python3 -c "import json,sys; print(json.load(sys.stdin)['versions'][0]['version'])")
+            # AEGIS: pinned to the patch-chain's Chromium. 'latest stable'
+            # drifted to 158.0.8127.107 and the bank refused the mismatch
+            # (#75 RED: 'bank is for 156.0.8078.79 but we are building 158').
+            # The patch series targets 156; manual runs may still override.
+            VERSION=156.0.8078.79
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "WANT_CHROMIUM_TAG=$VERSION" >> "$GITHUB_ENV"

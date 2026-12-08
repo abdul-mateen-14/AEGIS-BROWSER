@@ -1,0 +1,84 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1725,9 +1725,10 @@
+                                     mAegisStartupSettled = true;
+                                     aegisHookArchivedHistorical();
+                                     org.chromium.chrome.browser.aegis
+                                             .AegisCrashTrap.breadcrumb(
+-                                            "settle-time promo+finds attempt");
+-                                    initiateArchivedTabsAutoDeletePromoManager();
+-                                    aegisInitFindsManagerWhenWarm(originalProfile);
++                                    org.chromium.chrome.browser.aegis
++                                            .AegisCrashTrap.breadcrumb(
++                                            "settle: hook only (222"
++                                                    + " parked promo+finds)");
+                                 },
+                                 60000);
+@@ -4338,17 +4338,13 @@
+      */
+     private void aegisInitFindsManagerWhenWarm(final Profile profile) {
+-        new android.os.Handler(android.os.Looper.getMainLooper())
+-                .postDelayed(
+-                        () -> {
+-                            if (isFinishing() || isDestroyed()) {
+-                                return;
+-                            }
+-                            org.chromium.chrome.browser.aegis.AegisCrashTrap
+-                                    .breadcrumb("finds-init: warm attempt");
+-                            initFindsManager(profile);
+-                        },
+-                        8000);
+-    }
++        // AEGIS (patch 222): PARKED. The r191-era native death lives in
++        // this path class (FindsManager/FindsService init); the #201
++        // trail shows the first warm attempt on this device dying ~6s
++        // later with no trap file. Nothing reaches initFindsManager
++        // until that crash is understood.
++        org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                "finds-init: parked by 222");
++    }
+ 
+     /**
+      * Creates the {@link FindsManager}, which observes the {@link FindsService} and shows the opt
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -196,11 +196,21 @@
+                                                         .isDestroyed()) {  // AEGIS (221): WebContents exposes only isDestroyed()
+                                             org.chromium.chrome.browser.aegis
+                                                     .AegisCrashTrap.breadcrumb(
+-                                                    "bgplay: inject");
+-                                            aegisBpTab.getWebContents()
+-                                                    .evaluateJavaScript(
+-                                                            BACKGROUND_PLAYBACK_JS,
+-                                                            null);
++                                            // AEGIS (patch 222):
++                                            // PARKED. 220 de-raced
++                                            // the injection itself,
++                                            // but #201 still died
++                                            // 6-20s after a clean
++                                            // inject on page loads;
++                                            // the visibility shim
++                                            // (209) + background
++                                            // media (204) stay
++                                            // suspended until the
++                                            // page-load killer is
++                                            // caught.
++                                            org.chromium.chrome.browser.aegis
++                                                    .AegisCrashTrap.breadcrumb(
++                                                    "bgplay: parked by 222");
+                                         }
+                                     } catch (Throwable t) {
+                                         org.chromium.chrome.browser.aegis
+diff --git a/content/public/renderer/render_frame_media_playback_options.cc b/content/public/renderer/render_frame_media_playback_options.cc
+--- a/content/public/renderer/render_frame_media_playback_options.cc
++++ b/content/public/renderer/render_frame_media_playback_options.cc
+@@ -14,7 +14,6 @@
+ 
+ namespace content {
+ bool IsBackgroundMediaSuspendEnabled() {
+-  if ((true)) return false;
+ #if BUILDFLAG(IS_ANDROID)
+   // For Android devices, do not suspend background media for devices with large
+   // displays. Exception is for Webview.
