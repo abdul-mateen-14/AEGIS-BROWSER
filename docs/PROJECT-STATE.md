@@ -105,6 +105,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-8 ~19:3xZ — 用户实锤真凶 + patch 224 弹窗放行（APK #204 @ b9a5db6）+ 密码同步定性：**
+- **崩溃结案：用户确认 "三星风格的后台播放器" = 真凶，#203 稳定不再崩。**
+  = 209 可见性 shim + 204 后台媒体那条线（222 已整体 PARKED）✓ 与
+  trail 判定完全一致。本条 3 周崩溃线正式关闭。
+- **弹窗卡死 = patch 224**：用户报告 "多数原生 Chrome 弹窗被拦，屏幕
+  卡在等待被拦的弹窗"。Chrome 默认拦 window.open（安卓的 "弹窗和重定
+  向" 站点设置）→ 把 sign-in/交接流程藏在弹窗后面的网站永远等不到。
+  224 在 CTA 启动时把 POPUPS 内容设置默认翻成 ALLOW；用户站点例外
+  仍生效；117 的 promo/What's-New 抑制不受影响（那是 11-13 用户自己
+  要的 "去掉 Chrome 弹窗"，拦的是谷歌品牌推广页，不是网页弹窗）。
+  146/146 preflight + GATE + sanity。**APK #204** @ b9a5db6 构建中。
+- **密码同步 = 定性（本轮不出货）**：截图 toast "Store write failed:
+  insert: no working store bridge" 的字符串在本仓库全历史（git log -S
+  零命中）、145 补丁链、上游 cache 均不存在；"Sync with Aegis ID" 同
+  样零命中 → toast 来源 = 运行时拼装或外部生态（Aegis ID 伴随端）。
+  结构性事实：087 的 AegisIdManager 只有账号/金钥（signIn/create
+  Account/vaultKey），**没有任何凭据 CRUD**；Chromium 现代安卓密码存
+  储 = GMS-core 背书，在去谷歌设备上整个 store 死 → 本地存不进、同
+  步无从谈起。修复 = 真 feature 工程（下波队列）：在 087 上实现金库
+  CRUD + 密码存储适配层（或本地 SQLite 店），再接设置页 insert 路径。
+- Linux #77 / WIN #100 = in_progress（正常长构建）。
 **UPDATE ~Dec-8 ~17:0xZ — #202 RED = 222 两处语句锚错位 + patch 223 修复（APK #203 @ 9570a7c）：**
 - #202 javac：CTA:1732 与 AegisDockView:213 `\')\' or \',\' expected`。
   根因 = gen_222 的 hunk 1/3 只替换了多行 breadcrumb 语句的尾行，保留
