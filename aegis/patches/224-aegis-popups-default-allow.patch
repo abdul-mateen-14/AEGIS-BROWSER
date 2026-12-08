@@ -1,0 +1,25 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1735,8 +1735,21 @@
+             // Deliberately not deferred to onDeferredStartup(): this timestamp is not just a
+             // metric, it gates feature eligibility (e.g. the Setup List time window, which treats
+             // a missing timestamp as "inactive"), and deferred startup is not guaranteed to run.
+             recordFirstAppLaunchTimestampIfNeeded();
++            // AEGIS (patch 224): web popups must not wedge page flows.
++            // Chrome blocks window.open by default; sites that gate
++            // sign-in or interstitial handoffs behind a popup then sit
++            // waiting for a dialog that never shows (user report:
++            // screen stuck on blocked popups). Default the POPUPS
++            // content setting to ALLOW; per-site exceptions still
++            // apply and the 117 promo / What's-New suppression is
++            // unaffected.
++            Profile.getLastUsedRegularProfile()
++                    .getPrefService()
++                    .setInteger(
++                            "profile.default_content_setting_values.popups",
++                            1);
+ 
+             // TODO(jinsukkim): Let these classes handle the registration by themselves.
+             mCompositorViewHolder = assertNonNull(getCompositorViewHolderSupplier().get());
+             mRootUiCoordinator.getTabObscuringHandler().addObserver(mCompositorViewHolder);
