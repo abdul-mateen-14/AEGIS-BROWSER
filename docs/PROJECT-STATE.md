@@ -105,6 +105,35 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-8 ~15:5xZ — #201 trail：finds-init 与 bgplay 仍死 → patch 222 停用两条线（APK #202 @ 6db23f6）+ Linux 版本钉死 + Windows 第 3 轮：**
+- #201 trail 3 份（Dec-8 14:50-14:53Z）：**所有 218/219/220 机制都在正常
+  工作**（pre-settle skip ✓、settle 才 hook ✓、'bgplay: inject' 干净落地
+  ✓），但会话仍死：
+  (a) A 会话首次活到 settle（+61s）→ 'settle-time promo+finds attempt'
+  → 'finds-init: warm attempt'（+69s）→ ~6s 后死、无 trap = **r191 时代
+  的 FindsManager/FindsService 原生死类**。218 的 settle-time 尝试 =
+  本设备第一次够到它 = 我自己重新开的门。
+  (b) B/C 会话在干净 inject 后 6-20s 内死于页面加载 = 竞态已被 220 修
+  掉，但 209 可见性 shim + 204 后台媒体的组合在本设备仍致命。
+- patch 222 = 两条 feature 线全部 PARKED，媒体行为回到 r163 基线：
+  settle lambda 只留 flag+hook；aegisInitFindsManagerWhenWarm 只剩
+  crumb（'finds-init: parked by 222'）；dock bgplay 注入停用（'bgplay:
+  parked by 222'）；204 的 IsBackgroundMediaSuspendEnabled 覆盖撤销
+  （后台媒体恢复挂起）。gen 3 处锚点 off-by-one = 运行前自查拦截。
+  144/144 严格 preflight + GATE。
+- 密码 toast 再确认 = Aegis ID 未登录的会话态（fail-soft 正常），重登
+  即恢复，非崩溃。
+- **Linux #75 RED = bank 版本不匹配**（bank=156，'latest stable' 漂到
+  158.0.8127.107）：workflow 默认版本钉死 156.0.8078.79（手动 input
+  可覆盖）。Linux #76 重派 = in_progress @ 6db23f6。
+- **Windows：WIN #99 = 又一次 cap 截停**（15:55→21:35，6h 上限）：bank
+  恢复成功（16:42→16:51）但增量还差 ~1h；结构 = 每轮 ~50min 开销 +
+  ~4.7h 编译，全量 ~9h = 需 2-3 轮。WIN #100（第 3 轮）已派 @ 6db23f6
+  （会带 222 delta）。#99 artifacts=0 同因（collect 被 BUILD_DONE!=1
+  skip）。
+- **APK #202** = @ 6db23f6 in_progress。判定：A 类死亡应消失（无任何
+  finds crumb）；B/C 类若仍死 = trail 将不再有 bgplay crumb（注入已停）
+  → 若还死 = 网站加载还有第三死点，crumb 序列会圈出它。
 **UPDATE ~Dec-7 15:4xZ — #200 RED = 220 编译错（WebContents 符号名）+ patch 221（APK #201 @ c3d36f3）：**
 - #200 @ 3296558 failure：javac `AegisDockView.java:196 cannot find
   symbol: isBeingDestroyed() / interface WebContents`。220 的守卫用了我
