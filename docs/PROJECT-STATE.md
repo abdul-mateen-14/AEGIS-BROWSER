@@ -105,6 +105,17 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-9 ~10:0xZ — #206 RED(getPrefService)→227 UserPrefs 重写 @ 859ef39，APK #207：**
+- #206 javac：CTA `Profile.getPrefService()` 156 已删。**先验后写**：
+  抓 156 tag 源码确认 `UserPrefs.get(BrowserContextHandle)`（Profile
+  实现该接口）+ `PrefService.setInteger(String,int)` → 227 = FQCN 内
+  联 6 行换 6 行。符号追逐第 4 连（219/220/224-225/225-227）：**现代
+  Chromium Java API 改名频繁，任何新符号调用必须先抓 tag 源码验证，
+  禁止盲写**——已写入 §8 教训。
+- 227 首写两次错锚：锚在破损应用树上 + 切片宽度吃掉相邻行（多出悬空
+  `1);`/空行漂移）→ 以后生成补丁一律锚在**确定性链态**（preflight
+  重建后的 1..N-1），切片行数用 assert 钉死。修后 149/149+GATE+sanity。
+- **APK #207** @ 859ef39 构建中。#205（apply 死）#206（符号死）均废。
 **UPDATE ~Dec-9 ~07:0xZ — #204 RED(Profile API)→225/226（dock 长按手势+关tab pill）@ a20c207，APK #206：**
 - **#204 RED**：224 的 `Profile.getLastUsedRegularProfile()` 在 156 不存
   在（静态入口在 ProfileManager）→ patch 225 = FQCN 内联修正。
