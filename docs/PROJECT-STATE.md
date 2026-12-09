@@ -105,6 +105,25 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-9 ~07:0xZ — #204 RED(Profile API)→225/226（dock 长按手势+关tab pill）@ a20c207，APK #206：**
+- **#204 RED**：224 的 `Profile.getLastUsedRegularProfile()` 在 156 不存
+  在（静态入口在 ProfileManager）→ patch 225 = FQCN 内联修正。
+- **用户视频（Dec-9）**：dock 长按分栏手势接在全屏容器上 → 页面任意处
+  长按都触发（左=标签管理页，右=Close tab pill）——用户报"隐身崩溃"，
+  trail ×4 无崩溃签名，openTabGrid 是唯一嫌疑；且 Close tab pill 挂在
+  band 高度的 dock 里再平移到上方 = Android 对子 view 的 hit-test 恒
+  以父边界为准（clipChildren 无效）→ **可见但不可点** = "pill 不工作"。
+  patch 226：分栏只认 dock band 内的触点；pill 改挂
+  android.R.id.content 并 post() 定位到 dock 上方；hide 父中性移除。
+- **226 首版失败两连**：生成器把新旧起始行写成同值（未计前 hunk 的
+  +12/+16 偏移）且 hunk2/3 旧侧重叠(679-682) → apply 679 死；且该次
+  push/dispatch 因 shell `;` 链在 preflight RED 后仍然放行 = 流程教训：
+  **preflight 门禁必须 `&&` 链**。修正后 148/148 + GATE + sanity，
+  push a20c207。#205 会 RED 于 apply，**#206 = 真 build**（@ a20c207）。
+- **LINUX #77 GREEN、WIN #100 GREEN**（Windows 马拉松终跨线）——但两
+  run 的 release/assets 未见（最新 draft 仍 = android-r132/linux-r70），
+  collect/release 疑似又走 skip，下轮核 BUILD_DONE。
+- 密码同步 = 下波金库 CRUD + 存储适配层（上轮已定性，待开工）。
 **UPDATE ~Dec-8 ~19:3xZ — 用户实锤真凶 + patch 224 弹窗放行（APK #204 @ b9a5db6）+ 密码同步定性：**
 - **崩溃结案：用户确认 "三星风格的后台播放器" = 真凶，#203 稳定不再崩。**
   = 209 可见性 shim + 204 后台媒体那条线（222 已整体 PARKED）✓ 与
