@@ -22,7 +22,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
                                      openTabGrid();
                                  }
                              }
-@@ -658,25 +658,39 @@
+@@ -658,24 +670,38 @@
          pill.setBackground(bg);
          pill.setElevation(6 * dp);
          pill.setOnClickListener(
@@ -79,11 +79,7 @@ diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/Aegi
 +        mCloseTabPill = pill;
      }
  
-     private void hideCloseTabPill() {
-@@ -679,11 +679,14 @@
-         mCloseTabPill = pill;
-     }
- 
+@@ -682,8 +708,11 @@
 -    private void hideCloseTabPill() {
 -        if (mCloseTabPill == null) return;
 -        removeView(mCloseTabPill);
