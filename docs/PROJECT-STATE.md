@@ -105,6 +105,30 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-9 ~12:3xZ — P6 落地：patch 228 密码同步引擎 @ aed3aed，APK #209（#207 SUCCESS 已核）：**
+- **#207 SUCCESS @ 859ef39**（227 修复生效）——本段首个全绿 APK。
+- 用户指令"focus on password manager so password sync work perfectly"：
+  溯源发现 P6（密码同步）AUTHORED 但从未入链，且 **183 的页面内 sync
+  有三个正确性缺口**：本地删除永不推送 tombstone（删掉的密码在别的设备
+  /重装后复活）；每轮全量推送（无快照 diff → 冲突风暴）；拉取到的密码
+  **修改**从不套用（只插新条目，A 设备改密 B 设备永久过期）。409 冲突
+  = 死胡同文案，无恢复路径。
+- **228 = 进程级引擎 AegisPasswordSync**（621 行）：快照 diff 推送 +
+  tombstone + editPassword 套用 + 409→cursor/versions 重置全量重拉
+  （上限 2 次）+ 光标只在 merge+push 成功后持久（209 不吞条目规则保留
+  ）。触发：登录钩子（manager doSignIn→onSessionReady）、store 变更
+  （进程级 bridge observer，2.5 s 去抖，自写回环豁免）、10 min tick、
+  手动按钮保留。线协议不变（password "url|user" + autofill "passkey:"）
+  ——**存活服务器数据保持兼容**；未入链的桌面 114 patch 日后按此键式
+  重定基。设置页 syncNow → 委托引擎；死代码 helper 移除。
+- 钩子：CTA 215 式 aegisPostWhenProfileValid(appStarted)；manager 加
+  mAppContext + clearSession 统一 onSignedOut。
+- 事故：本地快照回滚（HEAD=4cafe3b，206 commits behind）→ pull 快进
+  恢复；push auth 突然失败但 dispatch 先发 → **#208 派在旧头**，立即
+  cancel（202）→ 一次性 URL push 成功 → 重派 = **#209 in_progress @
+  aed3aed**。教训：**dispatch 必须以 push 成功为前置（&&链），token
+  走一次性 URL 参数不落盘 remote config**。
+- preflight 150/150 + GATE 22 文件（新引擎在内）+ sanity PASS。
 **UPDATE ~Dec-9 ~10:0xZ — #206 RED(getPrefService)→227 UserPrefs 重写 @ 859ef39，APK #207：**
 - #206 javac：CTA `Profile.getPrefService()` 156 已删。**先验后写**：
   抓 156 tag 源码确认 `UserPrefs.get(BrowserContextHandle)`（Profile
