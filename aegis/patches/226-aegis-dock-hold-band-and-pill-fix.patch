@@ -1,0 +1,102 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -405,8 +405,20 @@
+                                 // the 'Close tab' pill, left half
+                                 // keeps the tab-manager sheet from 131.
++                                // AEGIS (patch 226): the hold split
++                                // belongs to the dock band. The
++                                // container is full-screen, so the
++                                // unclipped split fired from anywhere
++                                // on the page - every text-selection
++                                // hold opened the tab manager (and,
++                                // per the Dec-9 report, misfired in
++                                // incognito too).
++                                if (!bandR.contains(
++                                        (int) e.getX(), (int) e.getY())) {
++                                    return;
++                                }
+                                 if (e.getX() >= getWidth() / 2f) {
+                                     showCloseTabPill();
+                                 } else {
+                                     openTabGrid();
+                                 }
+                             }
+@@ -658,25 +658,39 @@
+         pill.setBackground(bg);
+         pill.setElevation(6 * dp);
+         pill.setOnClickListener(
+                 v -> closeCurrentTabWithNotice());
+-        // AEGIS (patch 208, r182 review): the pill floats ABOVE the
+-        // dock band via a negative translation - Android clips every
+-        // child to its own bounds by default, so the pill was drawn
+-        // into nothing and the right-half hold looked dead. Un-clip
+-        // this view AND its parent.
+-        setClipChildren(false);
+-        setClipToPadding(false);
+-        if (getParent() instanceof android.view.ViewGroup) {
+-            ((android.view.ViewGroup) getParent()).setClipChildren(false);
+-        }
+-        addView(
+-                pill,
+-                new FrameLayout.LayoutParams(
+-                        FrameLayout.LayoutParams.WRAP_CONTENT,
+-                        FrameLayout.LayoutParams.WRAP_CONTENT,
+-                        android.view.Gravity.END));
+-        pill.setTranslationY(-(getHeight() + 12 * dp));
+-        mCloseTabPill = pill;
++        // AEGIS (patch 226): Android hit-tests children against the
++        // PARENT's bounds no matter what clipChildren says, so a pill
++        // mounted in the band-height dock and translated above it was
++        // visible but untouchable ("the close pill does nothing").
++        // Mount it on the full-screen content view instead and place
++        // it just above the dock band in a post() pass.
++        android.view.ViewGroup content226 =
++                (android.view.ViewGroup) getRootView()
++                        .findViewById(android.R.id.content);
++        content226.addView(
++                pill,
++                new FrameLayout.LayoutParams(
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        FrameLayout.LayoutParams.WRAP_CONTENT,
++                        android.view.Gravity.END));
++        pill.post(
++                () -> {
++                    int[] dockLoc = new int[2];
++                    getLocationOnScreen(dockLoc);
++                    int[] contLoc = new int[2];
++                    content226.getLocationOnScreen(contLoc);
++                    pill.setTranslationX(
++                            dockLoc[0]
++                                    + (getWidth() - pill.getWidth())
++                                    - contLoc[0]);
++                    pill.setTranslationY(
++                            dockLoc[1]
++                                    - contLoc[1]
++                                    - pill.getHeight()
++                                    - 12 * dp);
++                });
++        mCloseTabPill = pill;
+     }
+ 
+     private void hideCloseTabPill() {
+@@ -679,11 +679,14 @@
+         mCloseTabPill = pill;
+     }
+ 
+-    private void hideCloseTabPill() {
+-        if (mCloseTabPill == null) return;
+-        removeView(mCloseTabPill);
+-        mCloseTabPill = null;
+-    }
++    private void hideCloseTabPill() {
++        if (mCloseTabPill == null) return;
++        if (mCloseTabPill.getParent() instanceof android.view.ViewGroup) {
++            ((android.view.ViewGroup) mCloseTabPill.getParent())
++                    .removeView(mCloseTabPill);
++        }
++        mCloseTabPill = null;
++    }
+ 
+     /** Switches tabs with wraparound (patch 113 dock swipe). */
+     private void switchTab(int delta) {

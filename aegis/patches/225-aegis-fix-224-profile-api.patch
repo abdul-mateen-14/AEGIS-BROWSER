@@ -1,0 +1,21 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1744,11 +1744,12 @@
+             // content setting to ALLOW; per-site exceptions still
+             // apply and the 117 promo / What's-New suppression is
+             // unaffected.
+-            Profile.getLastUsedRegularProfile()
+-                    .getPrefService()
+-                    .setInteger(
+-                            "profile.default_content_setting_values.popups",
+-                            1);
++            org.chromium.chrome.browser.profiles.ProfileManager
++                    .getLastUsedRegularProfile()
++                    .getPrefService()
++                    .setInteger(
++                            "profile.default_content_setting_values.popups",
++                            1);
+ 
+             // TODO(jinsukkim): Let these classes handle the registration by themselves.
+             mCompositorViewHolder = assertNonNull(getCompositorViewHolderSupplier().get());
