@@ -105,6 +105,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-10 ~2x:xxZ — #211 SUCCESS + 视频/截图分诊：盾拦同意墙实锤 → 230 @ fe89781，APK #212：**
+- **#211 SUCCESS**（229 桥修复生效）：toast 从「no store bridge」变成
+  「Store write failed: RuntimeException」= 桥已获取、写入抛裸
+  RuntimeException。静态排查（bridge C++ 全文、GURL、GEN_JNI）无定论
+  → **230 给 merge catch 带上 op+message（logcat 标签 AegisStoreWrite）
+  ，下张截图/日志直接定位**。
+- 视频（41s）实锤：**Install as app 两次静默失败**（底板一闪即关；
+  WebAPK minting 依赖 Google 服务器/签名）→ 排队 231 做快捷方式回退
+  （需 gitiles fetch webapps 源码）。google.com 的 Play 底板正常 =
+  intent 流没问题。
+- **主诉根因 = 盾（070）无旁路**：EasyPrivacy 整域拦
+  `onetrust.com`（+ sourcepoint-mms.* 整域、usercentrics.eu/session/
+  路径）→ **cookie 同意墙永远不渲染 → 页面卡死等一个无法完成的操作**
+  = 用户原话精确对应。070 设计明确排除 per-site 开关。
+- **230 修复**：kAegisAllowDomains 扩到 30 域（排序断言，二分安全）
+  ——同意平台 14 域 + 身份（appleid）+ 支付 SDK 3 域；ShouldBlock
+  规则 1 优先 → 全部放行，广告/追踪照常过滤。弹窗自 224/227 已默认
+  允许；JS 对话框/权限提示 = 原生未动（manifest CAMERA/
+  RECORD_AUDIO/POST_NOTIFICATIONS 在）。
+- **排队 231**：盾全局+按站开关（JNI 桥 + pref + Site security 面板
+  行）；Install as app 快捷方式回退。
+- APK **#212 in_progress @ fe89781**。
 **UPDATE ~Dec-10 ~1x:xxZ — #210 SUCCESS + 截图分诊：bridge 永失缺陷 → 229 @ 349b18a，APK #211：**
 - **#210 SUCCESS**（228 v2 编译通过，用户已装新包）。截图 = Passwords
   页全部渲染正常（开关/Add password/Passkeys/Sync with Aegis ID 行），
