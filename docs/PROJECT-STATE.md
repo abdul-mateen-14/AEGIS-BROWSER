@@ -105,6 +105,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-9 ~13:4xZ — #209 RED = 228 引擎 5 个 javac 错 → 228 v2 @ f958cda，APK #210：**
+- build job 148264028187：`AegisPasswordSync.java:328×2`（lambda 捕获非
+  effectively-final：nextCursor 在 pull try 里重赋值、passkeyPulled 在
+  循环里自增）+ `:414-416`（JSONObject.put 抛受检 JSONException，而
+  store 快照 try 只捕 RuntimeException）。
+- **教训：语法门禁（括号平衡）对受检异常和 lambda 捕获是盲的——javac
+  才是权威**。gen 脚本今后要么本地真 javac（android.jar stub），要么
+  新建 lambda 捕获一律先复制 final、org.json put/quote 调用一律落进
+  catch (Exception)。
+- 修复 = 228 补丁原位手术 v2（209 从未编译成功，无依赖旧字节；同 227
+  重生成先例）：两处 final 复制 + catch 收宽 → 623 行。preflight
+  150/150 + GATE 22 + sanity PASS。
+- 流程修正：push→dispatch 改 && 链（昨轮 #208 误派教训固化）；
+  **沙箱再次回滚到轮前快照（第 2 次）**——本地 4cafe3b、gen_228.py 丢失
+  ，靠 origin 快进恢复（aed3aed/0ffb8c1），fix 脚本 scripts/fix228_v2.py。
+- APK **#210 in_progress @ f958cda**（push 成功后派发）。
 **UPDATE ~Dec-9 ~12:3xZ — P6 落地：patch 228 密码同步引擎 @ aed3aed，APK #209（#207 SUCCESS 已核）：**
 - **#207 SUCCESS @ 859ef39**（227 修复生效）——本段首个全绿 APK。
 - 用户指令"focus on password manager so password sync work perfectly"：
