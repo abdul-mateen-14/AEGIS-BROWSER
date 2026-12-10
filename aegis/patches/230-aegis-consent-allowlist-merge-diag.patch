@@ -1,0 +1,110 @@
+# 230 - aegis-shield-consent-allowlist + merge diagnostics (2026-12-10)
+# User report (video + screenshot on APK #211): "still blocks a lot of pop-ups
+# and actions and chrome default dialogs but provides no alternatives; most
+# things do not work on different websites; screen stuck waiting for an
+# action that cannot be performed". Triage:
+# 1. Shield (patch 070) had NO user recourse and blocked the dominant cookie-
+#    consent platforms (onetrust.com host-wide, sourcepoint-mms.* hosts,
+#    usercentrics.eu /session/) - consent walls never render, the page waits
+#    forever. Their hosts plus identity and payment SDK hosts now sit in
+#    kAegisAllowDomains (rule 1 of ShouldBlock), so they pass every block
+#    rule. Ads/trackers keep filtering. A per-site shield toggle UI is queued
+#    as the follow-up wave (JNI bridge + pref + Site security panel row).
+# 2. Popups are already default-ALLOW since patch 224 (227 fix) and JS dialog /
+#    permission UIs are untouched stock; the remaining breakage is request-
+#    level blocking, i.e. the shield list above.
+# 3. The passwords toast "Store write failed: RuntimeException" (class name
+#    only) now carries the operation and the exception message (AegisStoreWrite
+#    logcat tag) so the next report pinpoints the JNI throw.
+--- a/services/network/aegis_shield_blocklist.cc
++++ b/services/network/aegis_shield_blocklist.cc
+@@ -101805,15 +101805,42 @@
+ const size_t kAegisFirstPartyAdPathsCount =
+     sizeof(kAegisFirstPartyAdPaths) / sizeof(kAegisFirstPartyAdPaths[0]);
+ 
++// Wave 230 (2026-12-10): consent-wall, identity and payment SDK hosts
++// joined the allowlist. EasyPrivacy blocks the consent platforms below
++// (onetrust.com host-wide, sourcepoint-mms.* hosts, usercentrics.eu
++// /session/), which left pages waiting on a consent dialog that never
++// rendered (user report: screens stuck on an action that cannot be
++// performed). Consent, sign-in and checkout SDKs pass unconditionally;
++// all other third-party traffic still filters.
+ const char* const kAegisAllowDomains[] = {
+     "abdulmateen14.workers.dev",
+     "agis-soc.whf.bz",
+     "am.infy.uk",
++    "appleid.apple.com",
+     "cbsi.map.fastly.net",
++    "checkout.com",
++    "consensu.org",
+     "content.ingbank.pl",
++    "cookiebot.com",
++    "cookielaw.org",
++    "cookiepro.com",
++    "cookieyes.com",
+     "corex.site.je",
++    "didomi.io",
++    "iubenda.com",
++    "js.braintreegateway.com",
++    "js.stripe.com",
++    "onetrust.com",
+     "os-cloudflare.pages.dev",
++    "osano.com",
++    "privacy-mgmt.com",
++    "sourcepoint-mms.aetv.com",
++    "sourcepoint-mms.history.com",
++    "sourcepoint-mms.mylifetime.com",
+     "stats.britishbaseball.org.uk",
++    "termly.io",
++    "trustarc.com",
++    "usercentrics.eu",
+     "workers.dev",
+     "wwwimage-tve.cbsstatic.com",
+ };
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -365,8 +365,10 @@
+                     PasswordStoreCredential match =
+                             findCredential(current, url, username);
+                     try {
++                        String writeOp = "snapshot";
+                         if (item.deleted) {
+                             if (match != null) {
++                                writeOp = "remove";
+                                 mBridge.removePasswordCredential(match);
+                                 current.remove(match);
+                                 removed++;
+@@ -377,6 +379,7 @@
+                                             new org.chromium.url.GURL(url),
+                                             username,
+                                             payload.optString("password"));
++                            writeOp = "insert";
+                             mBridge.insertPasswordCredential(cred);
+                             current.add(cred);
+                             inserted++;
+@@ -385,15 +388,22 @@
+                                         .equals(match.getPassword())) {
+                             // Patch 228 fix: pulled password CHANGES apply
+                             // (patch 183 only inserted unknown pairs).
++                            writeOp = "edit";
+                             mBridge.editPassword(match,
+                                     payload.optString("password"));
+                             updated++;
+                         }
+                     } catch (RuntimeException writeError) {
+-                        android.util.Log.e("AegisPasswordSync",
++                        // Patch 230: surface the operation and the
++                        // message - a bare class name (the #210/
++                        // #211 "RuntimeException" toast) cannot be
++                        // triaged from a screenshot alone.
++                        android.util.Log.e("AegisStoreWrite",
+                                 "merge write failed", writeError);
+-                        bridgeErrorText = writeError.getClass()
+-                                .getSimpleName();
++                        String detail = writeError.getMessage();
++                        bridgeErrorText = writeOp + " "
++                                + writeError.getClass().getSimpleName()
++                                + (detail == null ? "" : " - " + detail);
+                         break;
+                     }
+                 }
