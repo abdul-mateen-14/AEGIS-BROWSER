@@ -1,0 +1,100 @@
+# 229 - aegis-sync-bridge-retry (screenshot triage 2026-12-10)
+# Device: user phone, APK #210 (f958cda). The passwords page showed a
+# repeating "Store write failed: no store bridge" toast: the engine's
+# start() hook can fire before ProfileManager has the last-used profile,
+# so new PasswordStoreBridge(...) threw (caught) and mBridge stayed null
+# forever (mStarted=true blocks re-entry). Every 10-min tick then pulled
+# remote password items, could not merge them, failed the cycle and the
+# cursor never advanced - toast + retry loop. Fix:
+# 1. tryAcquireBridge(): late acquisition, retried on every tick and on
+#    every sync entry point (idempotent, main-thread only).
+# 2. Vault-type pull items no longer fail the cycle when no bridge
+#    exists - they merge in runCycle without the store; only items that
+#    genuinely need a store write may block the cursor.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -150,29 +150,40 @@
+     /** Starts observing the store and schedules the periodic tick. */
+     private void start() {
+         if (mStarted) return;
++        tryAcquireBridge();
++        mStarted = true;
++        Runnable tick = new Runnable() {
++            @Override
++            public void run() {
++                if (!mStarted) return;
++                if (mBridge == null) tryAcquireBridge();
++                if (sessionReady()) syncNowInternal(null);
++                mHandler.postDelayed(this, TICK_MS);
++            }
++        };
++        mTick = tick;
++        mHandler.postDelayed(tick, TICK_MS);
++    }
++
++    /**
++     * AEGIS (patch 229): late store acquisition. The last-used profile is
++     * not always loaded when the start hooks fire, so a failed attempt
++     * must not be permanent: every tick and every sync entry retries
++     * until the bridge exists (patch 209 posture: never consume on a
++     * failed write).
++     */
++    private void tryAcquireBridge() {
++        if (mBridge != null) return;
++        if (ProfileManager.getLastUsedRegularProfile() == null) return;
+         try {
+             mBridge = new PasswordStoreBridge(
+                     ProfileManager.getLastUsedRegularProfile());
+             mBridge.addObserver(this, false);
+         } catch (RuntimeException bridgeError) {
+-            // No bridge = no merge and no change trigger; the manual
+-            // button still syncs the vault side. Same posture as the
+-            // patch-197 store-not-ready handling.
+             android.util.Log.w("AegisPasswordSync",
+-                    "bridge unavailable at start", bridgeError);
++                    "bridge unavailable", bridgeError);
+             mBridge = null;
+         }
+-        mStarted = true;
+-        Runnable tick = new Runnable() {
+-            @Override
+-            public void run() {
+-                if (!mStarted) return;
+-                if (sessionReady()) syncNowInternal(null);
+-                mHandler.postDelayed(this, TICK_MS);
+-            }
+-        };
+-        mTick = tick;
+-        mHandler.postDelayed(tick, TICK_MS);
+     }
+ 
+     /** Stops the observer, the tick and the bridge (main thread only). */
+@@ -227,6 +238,7 @@
+     }
+ 
+     private void syncNowInternal(@Nullable Callback callback) {
++        if (mBridge == null) tryAcquireBridge();
+         if (mCycleRunning) {
+             mDirty = true;
+             return;
+@@ -388,8 +400,18 @@
+             } finally {
+                 mApplyingRemote = false;
+             }
+-        } else if (!passwordItems.isEmpty() && mBridge == null) {
+-            bridgeErrorText = "no store bridge";
++        } else if (mBridge == null) {
++            // Patch 229: only items that actually need a store write may
++            // fail the cycle. Vault-type items are merged in runCycle
++            // without the store; failing the cursor for them would loop
++            // the pull forever (the #210 toast spam).
++            for (AegisSyncClient.SyncItem item : passwordItems) {
++                if (item.deleted || (item.plaintext != null
++                        && !item.plaintext.optString("url").isEmpty())) {
++                    bridgeErrorText = "no store bridge";
++                    break;
++                }
++            }
+         }
+         if (bridgeErrorText != null) {
+             // Patch 209 rule: a merge that could not write must not
