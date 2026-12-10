@@ -105,6 +105,25 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-10 ~1x:xxZ — #210 SUCCESS + 截图分诊：bridge 永失缺陷 → 229 @ 349b18a，APK #211：**
+- **#210 SUCCESS**（228 v2 编译通过，用户已装新包）。截图 = Passwords
+  页全部渲染正常（开关/Add password/Passkeys/Sync with Aegis ID 行），
+  但 toast「Store write failed: no store bridge」反复出现。
+- 根因（两缺陷叠加）：① start() 钩子可在 profile 就绪前触发，
+  `new PasswordStoreBridge(...)` 抛 RuntimeException 被捕获后
+  mBridge 永远为 null（mStarted=true 挡住重入）；② 之后每个 10min
+  tick 都拉到远端密码项→无法写→finishCycle(false)→游标不推进→
+  重拉重报 = **toast 死循环**。「no store bridge」文案只在 228 引擎
+  里，排除设置页路径。
+- 修复（新补丁 229，fix-forward）：`tryAcquireBridge()` 幂等晚获取，
+  tick/manual/重跑三个入口都重试（main-thread only）；vault 型拉取
+  项不再阻塞游标（它们在 runCycle 无桥即可合并）。151/151 + GATE 22
+  + sanity PASS。
+- 沙箱第 3 次回滚到轮前快照——本轮开头 greps 打在旧树上（228 不在）
+  得出假空结果，**每轮第一步必须先 git pull --ff-only**。gen_228.py/
+  chain_preflight 均存活。
+- APK **#211 in_progress @ 349b18a**。装包后预期：toast 不再出现；
+  另一台设备的密码 ≤10min 自动合并进本机（或手动 Sync now 立即拉）。
 **UPDATE ~Dec-9 ~13:4xZ — #209 RED = 228 引擎 5 个 javac 错 → 228 v2 @ f958cda，APK #210：**
 - build job 148264028187：`AegisPasswordSync.java:328×2`（lambda 捕获非
   effectively-final：nextCursor 在 pull try 里重赋值、passkeyPulled 在
