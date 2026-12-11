@@ -105,6 +105,16 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-11 ~0x:xxZ — #212 FAILURE（javac 作用域）→ 230 v2 @ 9577f0a，APK #213：**
+- #212 失败：`AegisPasswordSync.java:404 cannot find symbol: writeOp`
+  —— writeOp 声明在 per-item try 块**内部**，Java 作用域里 catch
+  看不到 try 块的局部变量。低级失误；本地 java gate 是解析级的，
+  拦不住这类作用域错误（局限已记档，CI javac 才是真闸）。
+- 修复：声明提到 for 循环块级（try 之前，同文件 bridgeErrorText
+  的既有写法）。无逻辑变化。152/152 + GATE + sanity PASS。
+- 盾白名单 C++ hunk 未被编译到（javac 先死），本身合法，保持。
+- APK **#213 in_progress @ 9577f0a**。231 排队不变（盾开关 UI +
+  install 快捷方式回退）。
 **UPDATE ~Dec-10 ~2x:xxZ — #211 SUCCESS + 视频/截图分诊：盾拦同意墙实锤 → 230 @ fe89781，APK #212：**
 - **#211 SUCCESS**（229 桥修复生效）：toast 从「no store bridge」变成
   「Store write failed: RuntimeException」= 桥已获取、写入抛裸
