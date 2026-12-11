@@ -105,6 +105,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-11 ~1x:xxZ — #215 RED(APPLY javac) → 233 修复 @ 9ce1659，APK #216：**
+- #215 死因唯一：232 里 Tab 全限定名写成 org.chromium.chrome.browser.
+  tabs.Tab，M156 实际在 org.chromium.chrome.browser.tab.Tab（单数；
+  TabGridSheet/HomeView 的 import 佐证）→ package does not exist，
+  其余错误全部是它的连锁。
+- 教训加固：232 引用 Tab 类型时没核对镜像里编译过的 import（只在
+  gitiles 摸了路径，404 一圈没落到真包名）→ 以后凡引用 Chromium
+  类型，先 grep 镜像现有 import 再落笔。
+- 运维事故：本轮 /home/z 快照回滚，本地 aegis-repo 退到 12-5（patch
+  只到 126）；origin/main 完好 → fetch + reset --hard 恢复到 63345b9，
+  /tmp 树重建 154/154 后出 233。教训：/home/z 快照不保证最新，origin
+  永远是权威；开工先 git log 对账。
+- 155/155 + GATE 22 + sanity 全绿。**APK #216 @ 9ce1659**。
 **UPDATE ~Dec-11 ~1x:xxZ — #214 GREEN 用户确认两修复生效 → 232 图标 @ 2bbb54f，APK #215；三车道全在跑：**
 - 用户确认：install-as-app 快捷方式 ✓、密码 insert ✓（231 两个修复
   全生效）。遗留：桌面图标是字母圆盘不是站点 logo。
