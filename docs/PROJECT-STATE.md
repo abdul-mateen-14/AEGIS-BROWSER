@@ -105,6 +105,18 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-11 ~1x:xxZ — #214 GREEN 用户确认两修复生效 → 232 图标 @ 2bbb54f，APK #215；三车道全在跑：**
+- 用户确认：install-as-app 快捷方式 ✓、密码 insert ✓（231 两个修复
+  全生效）。遗留：桌面图标是字母圆盘不是站点 logo。
+- 232：LargeIconBridge.getLargeIconForUrl（与 tab-grid 瓦片同源同
+  pattern，AegisTabGridSheet 已验证可用）；favicon → 白底居中图标；
+  无 favicon → 主色字母盘（bridge dominant-color）；缓存命中是同步
+  回调 → settle 臂走 handler.post 防中途 destroy；1.2s 兜底臂保证
+  一定出 pin 请求。requestPin() 从 231 原样抽出。
+- 154/154 + GATE + sanity 全绿。**APK #215 @ 2bbb54f**。
+- 车道补跑：.secrets/gh_token 过期 401 → 已用当前 PAT 静默刷新；
+  **Linux #78 @ 1f0864b、Windows #101 @ 1f0864b**（双双落后 20+ 补丁
+  后补上）。
 **UPDATE ~Dec-11 ~1x:xxZ — #213 GREEN + 两个根因实锤 → 231 @ 77824d4，APK #214：**
 - **#213 SUCCESS**。用户反馈 + 截图：Install as app 仍一闪即关；
   密码 toast 终于带出真因 = "Store write failed: insert RuntimeException
