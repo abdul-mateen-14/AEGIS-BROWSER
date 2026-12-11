@@ -1,0 +1,254 @@
+# 232 - shortcut launcher icon = site favicon (2026-12-11)
+# User report on APK #214 (screenshot): pin shortcut works, but the home-
+# screen icon is the letter disc, not the site logo. Patch 231 shipped the
+# letter disc as a self-contained fallback; this wave swaps in the real
+# icon path:
+# - LargeIconBridge.getLargeIconForUrl(GURL, desiredPx, callback) serves the
+#   largest cached favicon / touch icon for the visited page - the same
+#   source and proven-on-device pattern as the tab-grid tiles (AegisTab-
+#   GridSheet bridgeFor(), patch 150 wave). Constructor LargeIconBridge(
+#   tab.getProfile()) matches the tab-grid usage; Profile satisfies
+#   BrowserContextHandle.
+# - icon != null -> faviconIcon(): white plate, favicon centered (upscaled
+#   only if larger than the plate). icon == null -> letter disc tinted by the
+#   bridge dominant-color fallback (fallbackColor), else the deterministic
+#   palette from 231.
+# - Cache hits answer SYNCHRONOUSLY inside the JNI call, so the settle arm
+#   runs via handler.post(); destroy() of the per-request bridge then never
+#   races the native call. A 1.2 s postDelayed arm fires the pin request
+#   when no icon is cached; the AtomicBoolean makes the second arm a no-op.
+# - requestPin() extracted: system pin dialog -> legacy INSTALL_SHORTCUT
+#   broadcast, unchanged semantics from 231.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -163,6 +163,12 @@
+     // on stock launchers; launchers without pin support get the legacy
+     // INSTALL_SHORTCUT broadcast, and a hard failure logs instead of
+     // dying as a silent no-op sheet.
++    // AEGIS (patch 232): the launcher icon is now the site's own
++    // favicon - LargeIconBridge serves the largest cached icon for
++    // the visited page (same source as the tab-grid tiles, proven on
++    // device); its dominant-color fallback tints the letter disc.
++    // A 1.2 s arm guarantees the pin request fires even when no icon
++    // is cached.
+     private void pinSiteShortcut(String url) {
+         dismiss();
+         android.content.Context ctx = getContext();
+@@ -173,68 +179,163 @@
+                     ? host.substring(4) : host;
+             int px = Math.max(96, (int) (96
+                     * ctx.getResources().getDisplayMetrics().density));
+-            android.graphics.Bitmap bmp =
+-                    android.graphics.Bitmap.createBitmap(
+-                            px, px,
+-                            android.graphics.Bitmap.Config.ARGB_8888);
+-            android.graphics.Canvas canvas =
+-                    new android.graphics.Canvas(bmp);
+-            int seed = label.isEmpty() ? 0 : label.charAt(0);
+-            android.graphics.Paint bg = new android.graphics.Paint();
+-            bg.setColor(android.graphics.Color.rgb(
+-                    24 + (seed * 29 % 72), 52 + (seed * 17 % 72),
+-                    96 + (seed * 13 % 72)));
+-            canvas.drawPaint(bg);
+-            char letter = label.isEmpty()
+-                            || !Character.isLetterOrDigit(label.charAt(0))
+-                    ? '#'
+-                    : Character.toUpperCase(label.charAt(0));
+-            android.graphics.Paint fg = new android.graphics.Paint();
+-            fg.setColor(android.graphics.Color.WHITE);
+-            fg.setAntiAlias(true);
+-            fg.setTextSize(px * 0.55f);
+-            fg.setTextAlign(android.graphics.Paint.Align.CENTER);
+-            canvas.drawText("" + letter, px / 2f, px * 0.72f, fg);
+-            android.content.Intent launch =
+-                    new android.content.Intent(
+-                            android.content.Intent.ACTION_VIEW, uri)
+-                            .setPackage(ctx.getPackageName())
+-                            .addFlags(android.content.Intent
+-                                            .FLAG_ACTIVITY_NEW_TASK);
+             String id = "aegis_site_"
+                     + Integer.toHexString(label.hashCode());
+-            android.content.pm.ShortcutInfo info =
+-                    new android.content.pm.ShortcutInfo.Builder(ctx, id)
+-                            .setShortLabel(label)
+-                            .setLongLabel(url)
+-                            .setIcon(android.graphics.drawable.Icon
+-                                             .createWithBitmap(bmp))
+-                            .setIntent(launch)
+-                            .build();
+-            android.content.pm.ShortcutManager sm =
+-                    ctx.getSystemService(
+-                            android.content.pm.ShortcutManager.class);
+-            if (sm != null && sm.isRequestPinShortcutSupported()) {
+-                sm.requestPinShortcut(info, null);
++            final android.graphics.Bitmap[] hit =
++                    {null};
++            final int[] tint = {0};
++            final java.util.concurrent.atomic.AtomicBoolean settled =
++                    new java.util.concurrent.atomic.AtomicBoolean(false);
++            final org.chromium.components.favicon.LargeIconBridge[]
++                    bridgeBox = {null};
++            final Runnable[] arm = {null};
++            arm[0] = () -> {
++                if (!settled.compareAndSet(false, true)) return;
++                if (bridgeBox[0] != null) bridgeBox[0].destroy();
++                android.graphics.Bitmap bmp = hit[0] != null
++                        ? faviconIcon(hit[0], px)
++                        : letterIcon(label, px, tint[0]);
++                requestPin(ctx, id, label, url, uri, bmp);
++            };
++            android.os.Handler handler = new android.os.Handler(
++                    android.os.Looper.getMainLooper());
++            boolean scheduled = false;
++            try {
++                android.content.Context ctaCtx = dock().getContext();
++                if (ctaCtx instanceof ChromeTabbedActivity) {
++                    org.chromium.chrome.browser.tabs.Tab tab =
++                            ((ChromeTabbedActivity) ctaCtx)
++                                    .getActivityTab();
++                    if (tab != null && tab.getProfile() != null) {
++                        org.chromium.components.favicon.LargeIconBridge
++                                bridge =
++                                new org.chromium.components.favicon
++                                        .LargeIconBridge(
++                                                tab.getProfile());
++                        bridgeBox[0] = bridge;
++                        scheduled = bridge.getLargeIconForUrl(
++                                tab.getUrl(), px,
++                                (android.graphics.Bitmap icon,
++                                        int fallbackColor,
++                                        boolean isDefaultColor,
++                                        int iconType) -> {
++                                    hit[0] = icon;
++                                    tint[0] = fallbackColor;
++                                    // A cache hit answers
++                                    // synchronously - defer to the
++                                    // next loop so destroy() below
++                                    // never runs mid-JNI-call.
++                                    handler.post(arm[0]::run);
++                                });
++                    }
++                }
++            } catch (RuntimeException faviconError) {
++                android.util.Log.e("AegisMenuSheet",
++                        "favicon lookup failed", faviconError);
++            }
++            if (scheduled) {
++                handler.postDelayed(arm[0]::run, 1200);
+             } else {
+-                android.content.Intent legacy =
+-                        new android.content.Intent(
+-                                "com.android.launcher.action"
+-                                        + ".INSTALL_SHORTCUT");
+-                legacy.putExtra(
+-                        android.content.Intent.EXTRA_SHORTCUT_INTENT,
+-                        launch);
+-                legacy.putExtra(
+-                        android.content.Intent.EXTRA_SHORTCUT_NAME,
+-                        label);
+-                legacy.putExtra(
+-                        android.content.Intent.EXTRA_SHORTCUT_ICON, bmp);
+-                ctx.sendBroadcast(legacy);
++                arm[0].run();
+             }
+         } catch (RuntimeException pinError) {
+             android.util.Log.e("AegisMenuSheet",
+                     "pin shortcut failed", pinError);
+         }
++    }
++
++    // AEGIS (patch 232): fires the system pin dialog; launchers without
++    // pin support get the legacy INSTALL_SHORTCUT broadcast.
++    private void requestPin(android.content.Context ctx, String id,
++            String label, String url, android.net.Uri uri,
++            android.graphics.Bitmap bmp) {
++        android.content.Intent launch =
++                new android.content.Intent(
++                        android.content.Intent.ACTION_VIEW, uri)
++                        .setPackage(ctx.getPackageName())
++                        .addFlags(android.content.Intent
++                                        .FLAG_ACTIVITY_NEW_TASK);
++        android.content.pm.ShortcutInfo info =
++                new android.content.pm.ShortcutInfo.Builder(ctx, id)
++                        .setShortLabel(label)
++                        .setLongLabel(url)
++                        .setIcon(android.graphics.drawable.Icon
++                                         .createWithBitmap(bmp))
++                        .setIntent(launch)
++                        .build();
++        android.content.pm.ShortcutManager sm = ctx.getSystemService(
++                android.content.pm.ShortcutManager.class);
++        if (sm != null && sm.isRequestPinShortcutSupported()) {
++            sm.requestPinShortcut(info, null);
++        } else {
++            android.content.Intent legacy =
++                    new android.content.Intent(
++                            "com.android.launcher.action"
++                                    + ".INSTALL_SHORTCUT");
++            legacy.putExtra(
++                    android.content.Intent.EXTRA_SHORTCUT_INTENT, launch);
++            legacy.putExtra(
++                    android.content.Intent.EXTRA_SHORTCUT_NAME, label);
++            legacy.putExtra(
++                    android.content.Intent.EXTRA_SHORTCUT_ICON, bmp);
++            ctx.sendBroadcast(legacy);
++        }
++    }
++
++    // AEGIS (patch 232): white plate with the site favicon centered.
++    private android.graphics.Bitmap faviconIcon(
++            android.graphics.Bitmap favicon, int px) {
++        android.graphics.Bitmap bmp =
++                android.graphics.Bitmap.createBitmap(
++                        px, px, android.graphics.Bitmap.Config.ARGB_8888);
++        android.graphics.Canvas canvas =
++                new android.graphics.Canvas(bmp);
++        android.graphics.Paint bg = new android.graphics.Paint();
++        bg.setColor(android.graphics.Color.WHITE);
++        canvas.drawPaint(bg);
++        int inner = (int) (px * 0.62f);
++        int w = favicon.getWidth();
++        int h = favicon.getHeight();
++        if (w > inner || h > inner) {
++            int side = Math.max(w, h);
++            float scale = inner / (float) side;
++            favicon = android.graphics.Bitmap.createScaledBitmap(
++                    favicon, Math.max(1, (int) (w * scale)),
++                    Math.max(1, (int) (h * scale)), true);
++        }
++        canvas.drawBitmap(favicon, (px - favicon.getWidth()) / 2f,
++                (px - favicon.getHeight()) / 2f, null);
++        return bmp;
++    }
++
++    // AEGIS (patch 231/232): deterministic letter disc; the tint comes
++    // from the site's dominant favicon color when one exists.
++    private android.graphics.Bitmap letterIcon(
++            String label, int px, int tint) {
++        android.graphics.Bitmap bmp =
++                android.graphics.Bitmap.createBitmap(
++                        px, px, android.graphics.Bitmap.Config.ARGB_8888);
++        android.graphics.Canvas canvas =
++                new android.graphics.Canvas(bmp);
++        int seed = label.isEmpty() ? 0 : label.charAt(0);
++        android.graphics.Paint bg = new android.graphics.Paint();
++        bg.setColor(tint != 0
++                ? (tint | 0xFF000000)
++                : android.graphics.Color.rgb(
++                        24 + (seed * 29 % 72),
++                        52 + (seed * 17 % 72), 96 + (seed * 13 % 72)));
++        canvas.drawPaint(bg);
++        char letter = label.isEmpty()
++                        || !Character.isLetterOrDigit(label.charAt(0))
++                ? '#'
++                : Character.toUpperCase(label.charAt(0));
++        android.graphics.Paint fg = new android.graphics.Paint();
++        fg.setColor(android.graphics.Color.WHITE);
++        fg.setAntiAlias(true);
++        fg.setTextSize(px * 0.55f);
++        fg.setTextAlign(android.graphics.Paint.Align.CENTER);
++        canvas.drawText("" + letter, px / 2f, px * 0.72f, fg);
++        return bmp;
+     }
+ 
+     // Row cursor for the 4-column tile grid (patch 100 r178 rewrite).
