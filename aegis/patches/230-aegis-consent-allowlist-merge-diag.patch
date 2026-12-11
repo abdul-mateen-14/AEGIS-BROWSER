@@ -63,11 +63,12 @@
  };
 --- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
-@@ -365,8 +365,10 @@
+@@ -364,9 +364,11 @@
+                             ? payload.optString("username") : "";
                      PasswordStoreCredential match =
                              findCredential(current, url, username);
++                    String writeOp = "snapshot";
                      try {
-+                        String writeOp = "snapshot";
                          if (item.deleted) {
                              if (match != null) {
 +                                writeOp = "remove";
