@@ -1,0 +1,205 @@
+# 231 - install-as-app shortcut fallback + production password insert (2026-12-11)
+# Two user-visible failures on APK #213, both diagnosed this round:
+# 1. "Install as app" (menu sheet PWA tile) flashed and closed with no effect
+#    (video triage on #213, user re-report with screenshot). Patch 178 routed the
+#    tile to the stock universal installer, whose bottom sheet is WebAPK-first:
+#    minting requires Google servers + a signed client, unavailable in the de-
+#    Googled build, so the coordinator fails and dismisses. The tile now pins a
+#    home-screen shortcut directly: ShortcutManager.requestPinShortcut (system
+#    confirm dialog, API 26+ >= minSdk 29), favicon-less letter icon generated on
+#    device, launch intent ACTION_VIEW + setPackage(Aegis) so other browsers never
+#    intercept. Launchers without pin support fall back to the legacy
+#    INSTALL_SHORTCUT broadcast; failures log to AegisMenuSheet.
+# 2. Password sync insert threw "Native method not present" (toast on #213,
+#    screenshot). Upstream PasswordStoreBridge.insert-wrappers call the
+#    insertPasswordCredentialInProfileStoreForTesting JNI native, and jni_zero
+#    strips ForTesting natives from release GEN_JNI - only edit/remove/getAll
+#    (production natives) worked. Added a production JNI pair:
+#    Java Natives.insertPasswordCredentialInProfileStore -> C++
+#    PasswordStoreBridge::InsertPasswordCredentialInProfileStore (same 3-line
+#    body as the ForTesting one), wrappers switched, engine and settings pages
+#    untouched. Non-ForTesting natives register in release (proof: edit/remove
+#    already work). Stale-GenJNI risk known from patch 189; the Java file body
+#    change forces registration regeneration.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -130,11 +130,16 @@
+                     }
+                     // AEGIS (patch 178): open_webapk_id only OPENS an
+                     // already-installed site app; users hit "install as
+-                    // app" expecting the install flow. Route to the
+-                    // universal installer (ChromeActivity: AppInstall-
+-                    // MenuHandler.doUniversalInstall), still behind the
+-                    // http(s) guard from 176.
+-                    fire(R.id.universal_install);
++                    // app" expecting the install flow.
++                    // AEGIS (patch 231): the universal installer's
++                    // bottom sheet is WebAPK-first - minting needs
++                    // Google servers and a signed client, so without
++                    // GMS the sheet flashes and closes with no effect
++                    // (video triage on #213). Install = pin a
++                    // home-screen shortcut: system pin dialog, launch
++                    // intent bound to Aegis, letter icon - no Google
++                    // dependency anywhere on the path.
++                    pinSiteShortcut(url);
+                 });
+         addTile(grid, R.string.aegis_menu_settings, R.drawable.aegis_ic_settings,
+                 () -> {
+@@ -151,6 +156,85 @@
+                 new LinearLayout.LayoutParams(
+                         ViewGroup.LayoutParams.MATCH_PARENT,
+                         ViewGroup.LayoutParams.WRAP_CONTENT));
++    }
++
++    // AEGIS (patch 231): self-contained install fallback. The system
++    // pin dialog (ShortcutManager.requestPinShortcut, API 26+) works
++    // on stock launchers; launchers without pin support get the legacy
++    // INSTALL_SHORTCUT broadcast, and a hard failure logs instead of
++    // dying as a silent no-op sheet.
++    private void pinSiteShortcut(String url) {
++        dismiss();
++        android.content.Context ctx = getContext();
++        try {
++            android.net.Uri uri = android.net.Uri.parse(url);
++            String host = uri.getHost() != null ? uri.getHost() : url;
++            String label = host.startsWith("www.")
++                    ? host.substring(4) : host;
++            int px = Math.max(96, (int) (96
++                    * ctx.getResources().getDisplayMetrics().density));
++            android.graphics.Bitmap bmp =
++                    android.graphics.Bitmap.createBitmap(
++                            px, px,
++                            android.graphics.Bitmap.Config.ARGB_8888);
++            android.graphics.Canvas canvas =
++                    new android.graphics.Canvas(bmp);
++            int seed = label.isEmpty() ? 0 : label.charAt(0);
++            android.graphics.Paint bg = new android.graphics.Paint();
++            bg.setColor(android.graphics.Color.rgb(
++                    24 + (seed * 29 % 72), 52 + (seed * 17 % 72),
++                    96 + (seed * 13 % 72)));
++            canvas.drawPaint(bg);
++            char letter = label.isEmpty()
++                            || !Character.isLetterOrDigit(label.charAt(0))
++                    ? '#'
++                    : Character.toUpperCase(label.charAt(0));
++            android.graphics.Paint fg = new android.graphics.Paint();
++            fg.setColor(android.graphics.Color.WHITE);
++            fg.setAntiAlias(true);
++            fg.setTextSize(px * 0.55f);
++            fg.setTextAlign(android.graphics.Paint.Align.CENTER);
++            canvas.drawText("" + letter, px / 2f, px * 0.72f, fg);
++            android.content.Intent launch =
++                    new android.content.Intent(
++                            android.content.Intent.ACTION_VIEW, uri)
++                            .setPackage(ctx.getPackageName())
++                            .addFlags(android.content.Intent
++                                            .FLAG_ACTIVITY_NEW_TASK);
++            String id = "aegis_site_"
++                    + Integer.toHexString(label.hashCode());
++            android.content.pm.ShortcutInfo info =
++                    new android.content.pm.ShortcutInfo.Builder(ctx, id)
++                            .setShortLabel(label)
++                            .setLongLabel(url)
++                            .setIcon(android.graphics.drawable.Icon
++                                             .createWithBitmap(bmp))
++                            .setIntent(launch)
++                            .build();
++            android.content.pm.ShortcutManager sm =
++                    ctx.getSystemService(
++                            android.content.pm.ShortcutManager.class);
++            if (sm != null && sm.isRequestPinShortcutSupported()) {
++                sm.requestPinShortcut(info, null);
++            } else {
++                android.content.Intent legacy =
++                        new android.content.Intent(
++                                "com.android.launcher.action"
++                                        + ".INSTALL_SHORTCUT");
++                legacy.putExtra(
++                        android.content.Intent.EXTRA_SHORTCUT_INTENT,
++                        launch);
++                legacy.putExtra(
++                        android.content.Intent.EXTRA_SHORTCUT_NAME,
++                        label);
++                legacy.putExtra(
++                        android.content.Intent.EXTRA_SHORTCUT_ICON, bmp);
++                ctx.sendBroadcast(legacy);
++            }
++        } catch (RuntimeException pinError) {
++            android.util.Log.e("AegisMenuSheet",
++                    "pin shortcut failed", pinError);
++        }
+     }
+ 
+     // Row cursor for the 4-column tile grid (patch 100 r178 rewrite).
+--- a/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
++++ b/chrome/browser/password_manager/android/java/src/org/chromium/chrome/browser/password_manager/PasswordStoreBridge.java
+@@ -87,16 +87,22 @@
+     /** Inserts new credential into the password store. */
+     @VisibleForTesting
+     public void insertPasswordCredential(PasswordStoreCredential credential) {
++        // AEGIS (patch 231): the ForTesting natives are stripped from
++        // release GEN_JNI - only production methods register, so this
++        // threw "Native method not present" on device (toast after
++        // #213). New production JNI pair below registers in release.
+         PasswordStoreBridgeJni.get()
+-                .insertPasswordCredentialInProfileStoreForTesting(
++                .insertPasswordCredentialInProfileStore(
+                         mNativePasswordStoreBridge, credential);
+     }
+ 
+     /** Inserts new credential into the profile password store. */
+     @VisibleForTesting
+-    public void insertPasswordCredentialInProfileStore(PasswordStoreCredential credential) {
++    public void insertPasswordCredentialInProfileStore(
++            PasswordStoreCredential credential) {
++        // AEGIS (patch 231): same production-native switch as above.
+         PasswordStoreBridgeJni.get()
+-                .insertPasswordCredentialInProfileStoreForTesting(
++                .insertPasswordCredentialInProfileStore(
+                         mNativePasswordStoreBridge, credential);
+     }
+ 
+@@ -203,6 +209,12 @@
+         long init(PasswordStoreBridge passwordStoreBridge, @JniType("Profile*") Profile profile);
+ 
+         void insertPasswordCredentialInProfileStoreForTesting(
++                long nativePasswordStoreBridge, PasswordStoreCredential credential);
++
++        // AEGIS (patch 231): production insert - registered in release
++        // GEN_JNI (ForTesting natives are stripped there; see the
++        // "Native method not present" toast reported on #213).
++        void insertPasswordCredentialInProfileStore(
+                 long nativePasswordStoreBridge, PasswordStoreCredential credential);
+ 
+         void insertPasswordCredentialInAccountStoreForTesting(
+--- a/chrome/browser/password_manager/android/password_store_bridge.h
++++ b/chrome/browser/password_manager/android/password_store_bridge.h
+@@ -32,6 +32,12 @@
+ 
+   // Called by Java to store a new credential into the profile password store.
+   void InsertPasswordCredentialInProfileStoreForTesting(
++      JNIEnv* env,
++      const base::android::JavaRef<jobject>& credential);
++
++  // AEGIS (patch 231): production insert - release GEN_JNI strips
++  // ForTesting registrations, so insert needs a non-testing entry.
++  void InsertPasswordCredentialInProfileStore(
+       JNIEnv* env,
+       const base::android::JavaRef<jobject>& credential);
+ 
+--- a/chrome/browser/password_manager/android/password_store_bridge.cc
++++ b/chrome/browser/password_manager/android/password_store_bridge.cc
+@@ -93,6 +93,13 @@
+       ConvertJavaObjectToPasswordForm(env, credential)));
+ }
+ 
++void PasswordStoreBridge::InsertPasswordCredentialInProfileStore(
++    JNIEnv* env,
++    const base::android::JavaRef<jobject>& credential) {
++  profile_store_->AddLogin(password_manager::FromPasswordForm(
++      ConvertJavaObjectToPasswordForm(env, credential)));
++}
++
+ void PasswordStoreBridge::InsertPasswordCredentialInAccountStoreForTesting(
+     JNIEnv* env,
+     const base::android::JavaRef<jobject>& credential) {
