@@ -105,6 +105,26 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-11 ~1x:xxZ — #213 GREEN + 两个根因实锤 → 231 @ 77824d4，APK #214：**
+- **#213 SUCCESS**。用户反馈 + 截图：Install as app 仍一闪即关；
+  密码 toast 终于带出真因 = "Store write failed: insert RuntimeException
+  - Native method not present"（230 的诊断 toast 按设计工作）。
+- 根因 1（快捷方式）：178 路由到 stock universal installer，其底板
+  WebAPK-first，minting 需要 Google 服务器+签名客户端，de-Google 包
+  没有 → 协调器失败静默关闭。修法（自包含）：PWA tile 直接
+  ShortcutManager.requestPinShortcut（系统确认框、字母图标、
+  ACTION_VIEW + setPackage 防劫持；无 pin 支持回退 INSTALL_SHORTCUT
+  广播；异常记 AegisMenuSheet 日志）。
+- 根因 2（密码 insert）：上游 insert 包装器调
+  insertPasswordCredentialInProfileStoreForTesting JNI——**ForTesting
+  原生 release GEN_JNI 不注册**（edit/remove/getAll 是生产原生所以
+  一直好）。加生产 JNI 对
+  insertPasswordCredentialInProfileStore ↔
+  ::InsertPasswordCredentialInProfileStore（h/cc/Natives 三处，
+  同 3 行 body），包装器换调，引擎不动。
+- 门禁 153/153 + GATE 22 + sanity + include lint 全绿。盾开关 UI
+  仍排队（241）。
+- APK **#214 in_progress @ 77824d4**。
 **UPDATE ~Dec-11 ~0x:xxZ — #212 FAILURE（javac 作用域）→ 230 v2 @ 9577f0a，APK #213：**
 - #212 失败：`AegisPasswordSync.java:404 cannot find symbol: writeOp`
   —— writeOp 声明在 per-item try 块**内部**，Java 作用域里 catch
