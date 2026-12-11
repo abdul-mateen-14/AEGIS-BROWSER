@@ -1,0 +1,18 @@
+# 233 - fix-forward: Tab FQ package (2026-12-11)
+# #215 javac: "package org.chromium.chrome.browser.tabs does not
+# exist" - 232 referenced the Tab type as
+# org.chromium.chrome.browser.tabs.Tab; in M156 it lives in
+# org.chromium.chrome.browser.tab.Tab (same import both
+# AegisTabGridSheet and AegisHomeView compile with). Single-line
+# rename, no behavior change.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -203,7 +203,7 @@
+             try {
+                 android.content.Context ctaCtx = dock().getContext();
+                 if (ctaCtx instanceof ChromeTabbedActivity) {
+-                    org.chromium.chrome.browser.tabs.Tab tab =
++                    org.chromium.chrome.browser.tab.Tab tab =
+                             ((ChromeTabbedActivity) ctaCtx)
+                                     .getActivityTab();
+                     if (tab != null && tab.getProfile() != null) {
