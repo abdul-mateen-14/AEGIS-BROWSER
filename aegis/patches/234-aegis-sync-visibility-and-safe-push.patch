@@ -1,0 +1,263 @@
+# 234 - password sync: visible outcomes + safe push (2026-12-12)
+# User report: passwords saved on the device never reach the vault -
+# "only the old one shows". Static trace of the engine (patch 228) found
+# two real defects, plus the reason the user could never tell:
+# 1. TOMBSTONE STORM: pushDiff treats a store snapshot that failed
+#    (initialising store -> empty list, patch-197 posture) as a real
+#    state. Every cycle that raced profile init diffed an EMPTY local
+#    map against the last pushed snapshot and emitted a tombstone for
+#    EVERY stored password, deleting them server-side; the next pull
+#    then applied those deletions locally. snapshotStore() now returns
+#    null when the store is unreadable; password tombstones require a
+#    readable store (vault-type tombstones stay live - the vault file
+#    is always read).
+# 2. SILENT SKIPS: the tick and the change-debounce both returned
+#    without any signal when sessionReady() was false - the device
+#    looked healthy while nothing synced. Every skip is now logged on
+#    state transition and recorded in prefs.
+# 3. OBSERVABILITY: every cycle outcome (ok, error, skip) persists a
+#    status line + timestamp; the Passwords page sync row shows it
+#    (never synced / "Synced - N new - MMM d HH:mm" / "!Push failed -
+#    ..."). The next device report becomes triageable from a
+#    screenshot.
+# No wire-contract change: keys, payloads, cursor and version handling
+# are untouched.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -71,6 +71,8 @@
+     private static final String CURSOR_KEY = "aegis_pw_cursor";
+     private static final String VERSIONS_KEY = "aegis_pw_versions";
+     private static final String SNAPSHOT_KEY = "aegis_pw_push_snapshot";
++    private static final String STATUS_KEY = "aegis_pw_sync_status";
++    private static final String STATUS_MS_KEY = "aegis_pw_sync_status_ms";
+     private static final long TICK_MS = 10 * 60 * 1000;
+     private static final long CHANGE_DEBOUNCE_MS = 2500;
+     private static final int MAX_CONFLICT_RETRIES = 2;
+@@ -95,6 +97,7 @@
+     private boolean mStarted;
+     private boolean mCycleRunning;
+     private boolean mDirty;
++    private @Nullable String mLastSkipReason;
+     private boolean mApplyingRemote;
+     private int mConflictRetries;
+     private @Nullable Runnable mTick;
+@@ -130,6 +133,9 @@
+         if (engine.sessionReady()) {
+             engine.start();
+             engine.syncNowInternal(null);
++        } else {
++            // AEGIS (patch 234): visible, not silent.
++            engine.noteSkip("signed out at startup");
+         }
+     }
+ 
+@@ -157,7 +163,12 @@
+             public void run() {
+                 if (!mStarted) return;
+                 if (mBridge == null) tryAcquireBridge();
+-                if (sessionReady()) syncNowInternal(null);
++                if (sessionReady()) {
++                    syncNowInternal(null);
++                } else {
++                    // AEGIS (patch 234): visible, not silent.
++                    noteSkip("Aegis ID session not ready");
++                }
+                 mHandler.postDelayed(this, TICK_MS);
+             }
+         };
+@@ -216,7 +227,10 @@
+ 
+     /** Debounced reaction to store changes (save bubble, page edits). */
+     private void scheduleChangeSync() {
+-        if (!mStarted || !sessionReady()) return;
++        if (!mStarted || !sessionReady()) {
++            if (mStarted) noteSkip("Aegis ID session not ready");
++            return;
++        }
+         if (mPendingChange != null) mHandler.removeCallbacks(mPendingChange);
+         Runnable task = () -> {
+             mPendingChange = null;
+@@ -259,6 +273,8 @@
+         mCycleRunning = false;
+         boolean rerun = mDirty;
+         mDirty = false;
++        // AEGIS (patch 234): every outcome lands in prefs.
++        writeStatus(ok, summary);
+         if (callback != null) {
+             mHandler.post(() -> callback.onResult(ok, summary));
+         } else if (ok) {
+@@ -355,6 +371,7 @@
+             try {
+                 List<PasswordStoreCredential> current =
+                         snapshotStore(mBridge);
++                if (current == null) current = new ArrayList<>();
+                 for (AegisSyncClient.SyncItem item : passwordItems) {
+                     JSONObject payload = item.plaintext;
+                     if (payload == null && !item.deleted) continue;
+@@ -439,9 +456,18 @@
+ 
+         // Fresh local state for the push diff. Main thread read.
+         Map<String, String> local = new HashMap<>();
+-        if (mBridge != null) {
+-            try {
+-                for (PasswordStoreCredential cred : snapshotStore(mBridge)) {
++        boolean storeReady = mBridge != null;
++        if (storeReady) {
++            List<PasswordStoreCredential> creds = snapshotStore(mBridge);
++            if (creds == null) {
++                // AEGIS (patch 234): an unreadable store must never look
++                // like an emptied one - push the vault side only and let
++                // the store diff retry on the next trigger.
++                storeReady = false;
++                android.util.Log.w("AegisPasswordSync",
++                        "store snapshot failed - vault-only push");
++            } else {
++                for (PasswordStoreCredential cred : creds) {
+                     String key = cred.getUrl().getSpec() + "|"
+                             + cred.getUsername();
+                     local.put(key, new JSONObject()
+@@ -450,11 +476,6 @@
+                             .put("password", cred.getPassword())
+                             .toString());
+                 }
+-            } catch (Exception storeError) {
+-                // Push the vault side only; the store diff retries on the
+-                // next trigger (patch-197 posture).
+-                android.util.Log.w("AegisPasswordSync",
+-                        "store snapshot failed", storeError);
+             }
+         }
+         if (mVault != null) {
+@@ -473,14 +494,17 @@
+         final int updatedF = updated;
+         final int removedF = removed;
+         final int passkeyF = passkeyPulled;
++        final boolean storeReadyF = storeReady;
+         mExecutor.execute(() -> pushDiff(callback, local, versions,
+-                insertedF, updatedF, removedF, passkeyF));
++                storeReadyF, insertedF, updatedF, removedF,
++                passkeyF));
+     }
+ 
+     /** Push phase: snapshot diff + tombstones, then persistence. */
+     private void pushDiff(@Nullable Callback callback,
+             Map<String, String> local, Map<String, Long> versions,
+-            int inserted, int updated, int removed, int passkeyPulled) {
++            boolean storeReady, int inserted, int updated,
++            int removed, int passkeyPulled) {
+         JSONObject last;
+         try {
+             last = new JSONObject(prefs().getString(SNAPSHOT_KEY, "{}"));
+@@ -507,6 +531,14 @@
+             for (int i = 0; i < names.length(); i++) {
+                 String key = names.optString(i);
+                 if (local.containsKey(key)) continue;
++                // AEGIS (patch 234): tombstones need a readable store.
++                // The patch-228 storm: an empty snapshot (store still
++                // initialising) tombstoned every password server-side.
++                // Password deletions now wait for a reliable snapshot;
++                // vault deletions stay live (always-readable file).
++                if (!storeReady && !key.startsWith(AegisPwVault.KEY_PREFIX)) {
++                    continue;
++                }
+                 // Patch 228 fix: the item vanished locally - push a
+                 // tombstone so the deletion reaches every device (patch
+                 // 183 never did, so deleted passwords resurrected).
+@@ -596,8 +628,13 @@
+ 
+     // ------------------------------------------------------------- helpers
+ 
+-    /** Store snapshot. Main thread only (JNI bridge contract). */
+-    private static List<PasswordStoreCredential> snapshotStore(
++    /** Store snapshot. Main thread only (JNI bridge contract).
++     *
++     * AEGIS (patch 234): returns null when the store is unreadable - the
++     * caller must distinguish "empty store" (a real state, may push its
++     * diff) from "unavailable store" (must NOT tombstone).
++     */
++    private static @Nullable List<PasswordStoreCredential> snapshotStore(
+             PasswordStoreBridge bridge) {
+         List<PasswordStoreCredential> out = new ArrayList<>();
+         try {
+@@ -605,8 +642,9 @@
+                 out.add(cred);
+             }
+         } catch (RuntimeException storeNotReady) {
+-            // Patch-197 posture: an initialising store yields an empty
+-            // snapshot; the diff re-pushes on the next trigger.
++            // Patch-197 posture: an initialising store is treated as
++            // unavailable, not as an emptied one.
++            return null;
+         }
+         return out;
+     }
+@@ -620,6 +658,41 @@
+             }
+         }
+         return null;
++    }
++
++    // ------------------------------------------------ status (234)
++
++    /**
++     * AEGIS (patch 234): auto-sync used to skip silently whenever the
++     * session was not ready - the device looked healthy while nothing
++     * synced (the "new passwords never arrive" report). Skips are now
++     * logged once per transition and recorded for the page row.
++     */
++    private void noteSkip(String reason) {
++        if (!reason.equals(mLastSkipReason)) {
++            mLastSkipReason = reason;
++            android.util.Log.i("AegisPasswordSync",
++                    "auto-sync skipped: " + reason);
++            writeStatus(false, "Skipped - " + reason);
++        }
++    }
++
++    private void writeStatus(boolean ok, String summary) {
++        prefs().edit()
++                .putString(STATUS_KEY, (ok ? "" : "!") + summary)
++                .putLong(STATUS_MS_KEY, System.currentTimeMillis())
++                .apply();
++    }
++
++    /** Last sync outcome for the passwords page sync row. */
++    public static String lastStatusSummary(Context context) {
++        SharedPreferences p = context.getApplicationContext()
++                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++        long ms = p.getLong(STATUS_MS_KEY, 0);
++        if (ms == 0) return "Not synced yet on this device";
++        String when = android.text.format.DateFormat.format(
++                "MMM d HH:mm", new java.util.Date(ms)).toString();
++        return p.getString(STATUS_KEY, "") + " - " + when;
+     }
+ 
+     private Map<String, Long> readVersions() {
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -123,6 +123,13 @@
+                 PREF_EXPORT, PREF_IMPORT}) {
+             Preference preference = findPreference(key);
+             if (preference != null) preference.setOnPreferenceClickListener(this);
++        }
++        // AEGIS (patch 234): the sync row reports the engine's last
++        // cycle instead of silence.
++        Preference syncRow = findPreference(PREF_SYNC);
++        if (syncRow != null) {
++            syncRow.setSummary(
++                    AegisPasswordSync.lastStatusSummary(requireContext()));
+         }
+         mBridge = new PasswordStoreBridge(getProfile());
+         mBridge.addObserver(this, false);
+@@ -536,6 +543,11 @@
+         AegisPasswordSync.get(context).syncNow((ok, summary) -> {
+             if (!isAdded()) return;
+             Toast.makeText(getContext(), summary, Toast.LENGTH_LONG).show();
++            Preference syncRow = findPreference(PREF_SYNC);
++            if (syncRow != null) {
++                syncRow.setSummary(AegisPasswordSync
++                        .lastStatusSummary(requireContext()));
++            }
+             reloadList();
+             reloadPasskeys();
+         });

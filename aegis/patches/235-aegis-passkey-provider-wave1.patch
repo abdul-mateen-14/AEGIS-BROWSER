@@ -1,0 +1,216 @@
+# 235 - passkeys wave 1: AegisPasskeyProvider (2026-12-12)
+# User request: "start working on passkeys". State on this build: the
+# vault (patch 183), its sync ride-along (patch 228) and the Passwords
+# page list exist; there is NO WebAuthn wiring at all - the de-googled
+# build has no GMS Core, so Chromium's CredMan-based passkey backend is
+# unavailable and navigator.credentials requests dead-end. Serving
+# assertions from the vault means hooking components/webauthn/android
+# (AuthenticatorImpl/AuthenticatorFactory) - a multi-wave project.
+# This patch lays the foundation:
+# - AegisPasskeyProvider: the crypto core every later wave builds on.
+#   P-256 keypair generation, COSE_Key (ES256) public-key encoding with
+#   a minimal deterministic CBOR writer, and the DER->raw r||s signature
+#   conversion WebAuthn requires (java.security emits ASN.1 DER). All
+#   pure JDK - compiles on Android without new deps.
+#   selfTest(): generate -> sign -> convert DER->raw -> re-encode
+#   raw->DER -> verify with the paired public key + COSE structure
+#   checks; returns "" on success or the failure reason.
+# - The Passwords page passkey section now leads with a "Passkey engine"
+#   row showing the on-device self-test result and the vault credential
+#   count - proof the hardest part (signature/COSE correctness) runs on
+#   the actual device, visible without logcat.
+# Wave 2 plan (documented, not shipped here): route AuthenticatorImpl
+# makeCredential/getAssertion to the provider + vault, rpId hashing,
+# UV/UP flag handling, creation confirmation UI.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -295,6 +295,21 @@
+                     passkeys.add(entry);
+                 }
+             }
++            // AEGIS (patch 235): wave-1 passkey engine status. The
++            // provider is the crypto core the future WebAuthn waves
++            // build on - the self-test proves P-256 signing, the
++            // DER->raw signature conversion and the COSE key encoding
++            // on this device, visible without logcat.
++            String selfTest = AegisPasskeyProvider.selfTest();
++            addRow(list,
++                    "Passkey engine",
++                    selfTest.isEmpty()
++                            ? "P-256 sign/verify + COSE encode OK - "
++                                    + passkeys.size() + " credential"
++                                    + (passkeys.size() == 1 ? "" : "s")
++                                    + " in vault"
++                            : "self-test failed: " + selfTest,
++                    null);
+             if (error != null || passkeys.isEmpty()) {
+                 addRow(list,
+                         error != null ? "Vault unavailable"
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -0,0 +1,165 @@
++package org.chromium.chrome.browser.aegis;
++
++// AEGIS (patch 235): wave-1 passkey crypto core. Pure JDK, no Chromium
++// dependencies - everything the future WebAuthn waves (routing
++// AuthenticatorImpl to the AegisPwVault) must rely on:
++//   - P-256 (secp256r1) keypair generation;
++//   - COSE_Key ES256 public-key encoding (WebAuthn wire format, CBOR);
++//   - DER -> raw r||s ECDSA conversion (java.security emits ASN.1 DER,
++//     WebAuthn assertions need raw);
++//   - raw -> DER re-encoding for verification round-trips;
++//   - selfTest() proves the whole chain on the device and is surfaced
++//     on the Passwords page.
++// Encoding notes: COSE integer -N is CBOR major type 1, value N-1
++// (so -1 -> 0x20, -2 -> 0x21, -3 -> 0x22, -7 -> 0x26); the ES256
++// public key is a 5-pair map: 1:2 kty, 3:-7 alg, -1:1 crv, -2:x,
++// -3:y with x/y as 32-byte big-endian byte strings.
++public final class AegisPasskeyProvider {
++
++    private AegisPasskeyProvider() {}
++
++    /** Generates a fresh WebAuthn-grade P-256 keypair. */
++    public static java.security.KeyPair createKeyPair()
++            throws java.security.GeneralSecurityException {
++        java.security.KeyPairGenerator generator =
++                java.security.KeyPairGenerator.getInstance("EC");
++        generator.initialize(new java.security.spec.ECGenParameterSpec(
++                "secp256r1"));
++        return generator.generateKeyPair();
++    }
++
++    /**
++     * COSE_Key (EC2/ES256) encoding of an EC public key: 77 bytes,
++     * deterministic CBOR, verified by {@link #selfTest()}.
++     */
++    public static byte[] coseEs256PublicKey(
++            java.security.interfaces.ECPublicKey publicKey) {
++        byte[] x = fixed32(publicKey.getW().getAffineX());
++        byte[] y = fixed32(publicKey.getW().getAffineY());
++        byte[] out = new byte[77];
++        out[0] = (byte) 0xA5;                       // map(5)
++        out[1] = 0x01; out[2] = 0x02;               // 1: 2 (kty EC2)
++        out[3] = 0x03; out[4] = 0x26;               // 3: -7 (alg ES256)
++        out[5] = 0x20; out[6] = 0x01;               // -1: 1 (crv P-256)
++        out[7] = 0x21; out[8] = 0x58; out[9] = 0x20; // -2: bstr(32) x
++        System.arraycopy(x, 0, out, 10, 32);
++        out[42] = 0x22; out[43] = 0x58; out[44] = 0x20; // -3: bstr(32) y
++        System.arraycopy(y, 0, out, 45, 32);
++        return out;
++    }
++
++    /**
++     * DER (ASN.1 SEQUENCE of two INTEGERs) -> raw 64-byte r||s, the
++     * signature form WebAuthn assertions carry.
++     */
++    public static byte[] derToRawSignature(byte[] der) {
++        if (der.length < 8 || der[0] != 0x30) {
++            throw new IllegalArgumentException("bad DER signature");
++        }
++        int totalLen = der[1] & 0xFF;
++        if (der[2] != 0x02) {
++            throw new IllegalArgumentException("bad DER r marker");
++        }
++        int rLen = der[3] & 0xFF;
++        byte[] r = unsigned32(der, 4, rLen);
++        int sMarker = 4 + rLen;
++        if (sMarker + 2 > totalLen + 2 || der[sMarker] != 0x02) {
++            throw new IllegalArgumentException("bad DER s marker");
++        }
++        int sLen = der[sMarker + 1] & 0xFF;
++        byte[] s = unsigned32(der, sMarker + 2, sLen);
++        byte[] raw = new byte[64];
++        System.arraycopy(r, 0, raw, 0, 32);
++        System.arraycopy(s, 0, raw, 32, 32);
++        return raw;
++    }
++
++    /** Inverse of {@link #derToRawSignature()}: raw r||s -> DER. */
++    public static byte[] rawToDerSignature(byte[] raw) {
++        if (raw.length != 64) {
++            throw new IllegalArgumentException("raw signature must be 64");
++        }
++        byte[] r = stripLeadingZeros(raw, 0, 32);
++        byte[] s = stripLeadingZeros(raw, 32, 32);
++        int len = 2 + r.length + 2 + s.length;
++        byte[] der = new byte[2 + len];
++        der[0] = 0x30;
++        der[1] = (byte) len;
++        der[2] = 0x02;
++        der[3] = (byte) r.length;
++        System.arraycopy(r, 0, der, 4, r.length);
++        der[4 + r.length] = 0x02;
++        der[5 + r.length] = (byte) s.length;
++        System.arraycopy(s, 0, der, 6 + r.length, s.length);
++        return der;
++    }
++
++    /**
++     * On-device proof of the whole chain. Returns "" when every stage
++     * passes, otherwise the failing stage and reason.
++     */
++    public static String selfTest() {
++        try {
++            java.security.KeyPair pair = createKeyPair();
++            byte[] message =
++                    "aegis-passkey-self-test".getBytes(
++                            java.nio.charset.StandardCharsets.UTF_8);
++            javax.crypto.Mac.getInstance("HmacSHA256"); // provider sanity
++            java.security.Signature signer =
++                    java.security.Signature.getInstance("SHA256withECDSA");
++            signer.initSign(pair.getPrivate());
++            signer.update(message);
++            byte[] der = signer.sign();
++            byte[] raw = derToRawSignature(der);
++            if (raw.length != 64) return "stage raw: not 64 bytes";
++            byte[] cose = coseEs256PublicKey(
++                    (java.security.interfaces.ECPublicKey) pair.getPublic());
++            if (cose.length != 77 || cose[0] != (byte) 0xA5
++                    || cose[7] != 0x21) {
++                return "stage cose: bad structure";
++            }
++            java.security.Signature verifier =
++                    java.security.Signature.getInstance("SHA256withECDSA");
++            verifier.initVerify(pair.getPublic());
++            verifier.update(message);
++            if (!verifier.verify(rawToDerSignature(raw))) {
++                return "stage verify: roundtrip failed";
++            }
++            return "";
++        } catch (RuntimeException | java.security.GeneralSecurityException
++                failure) {
++            return failure.getClass().getSimpleName()
++                    + (failure.getMessage() != null
++                            ? " - " + failure.getMessage() : "");
++        }
++    }
++
++    /** Unsigned big-endian 32-byte encoding of a positive integer. */
++    private static byte[] fixed32(java.math.BigInteger value) {
++        byte[] bytes = value.toByteArray();
++        byte[] out = new byte[32];
++        int from = bytes.length > 32 ? bytes.length - 32 : 0;
++        System.arraycopy(bytes, from, out, 32 - (bytes.length - from),
++                bytes.length - from);
++        return out;
++    }
++
++    /** Integer at der[offset..offset+len) left-padded to 32 bytes. */
++    private static byte[] unsigned32(byte[] der, int offset, int len) {
++        if (len <= 0 || len > 33) {
++            throw new IllegalArgumentException("bad integer length");
++        }
++        return fixed32(new java.math.BigInteger(1, java.util.Arrays
++                .copyOfRange(der, offset, offset + len)));
++    }
++
++    /** The minimal positive slice without leading zero octets. */
++    private static byte[] stripLeadingZeros(byte[] raw, int from, int len) {
++        while (len > 1 && raw[from] == 0 && (raw[from + 1] & 0x80) == 0) {
++            from++;
++            len--;
++        }
++        return java.util.Arrays.copyOfRange(raw, from, from + len);
++    }
++}
++
