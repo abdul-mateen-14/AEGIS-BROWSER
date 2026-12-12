@@ -105,6 +105,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-12 ~1x:xxZ — 三车道全绿（#216/#78/#101）→ 234 同步修复 + 235 passkeys 波1 @ 6d65e3d，APK #217：**
+- 用户三请求：runners / passkeys / 密码同步。核对 workflow：runs-on =
+  ubuntu-24.04 + windows-latest（GitHub 托管）——"启动 runner" = 派发
+  运行；#78/#101 已 SUCCESS，无需也不应自建（本沙箱进程不跨轮存活）。
+- **#216 GREEN**（favicon 图标 + Tab 包名修复装机可测）。
+- 密码同步根因（静态 traced 228 引擎）：(a) **墓碑风暴**——store 初始
+  化竞态时快照为空，pushDiff 把上次快照全部密码推成墓碑（服务端删光，
+  下轮 pull 再删本地）；(b) **静默跳过**——tick/变更防抖在 sessionReady
+  为假时无声返回，用户看不出为何不同步。234：snapshotStore 返回 null
+  区分"空"与"不可读"、密码墓碑必须有可读快照、每次跳转式 log + prefs
+  状态、Passwords 页 sync 行显示最近一轮结果（never synced / Synced -
+  N new - 时间 / !失败原因）。
+- **passkeys 现状**：vault(183)+同步(228)+页面列表在，**零 WebAuthn
+  接线**（de-Googled 无 GMS → CredMan 后端死路）。235 波1 =
+  AegisPasskeyProvider（P-256 密钥对 / COSE ES256 公钥编码（最小
+  CBOR）/ DER→raw r||s 签名转换 / on-device selfTest，Passwords 页
+  "Passkey engine" 行可见）。波2 计划（已记）：AuthenticatorImpl→vault
+  路由、rpId hash、UV/UP flags、创建确认 UI。
+- 157/157 + GATE 23（新文件计入）+ sanity 全绿。**APK #217 @ 6d65e3d**。
+- /home/z 快照又回滚一次（本地 repo 退到 4cafe3b）→ fetch + reset 恢复
+  到 2ddd9fd；开工对账流程照旧生效。
 **UPDATE ~Dec-11 ~1x:xxZ — #215 RED(APPLY javac) → 233 修复 @ 9ce1659，APK #216：**
 - #215 死因唯一：232 里 Tab 全限定名写成 org.chromium.chrome.browser.
   tabs.Tab，M156 实际在 org.chromium.chrome.browser.tab.Tab（单数；
