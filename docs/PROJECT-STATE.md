@@ -105,6 +105,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-12 ~3x:xxZ — #218 RED(234 受检异常) + #79 RED(引擎 base API 凭记忆) → 114 重基线 + 238 @ d306316，APK #219 + Linux #80：**
+- #218：234 新增的 store 快照循环 `JSONObject.put`（受检）没接 →
+  238 = 每项 catch Exception（对齐下面 vault 循环式样，坏项跳过其余照推）。
+  注意 234 的 bug 拖到现在才爆：#216 时该代码还没写，#217 被 235 的
+  gni 问题先挡住——**两波叠加掩盖 = 链上一次修一个的代价，門禁全绿
+  不等于没雷，只等于已知雷清了**。
+- #79：计划 §8 的"首编错误"不止一次——暂存引擎（2026-11-11 写）混用
+  凭记忆的 base API。逐一对 156 头文件验证后修 16 处：Value::Dict/List
+  已删 → 顶层 DictValue/ListValue（11 处）；FindInt64 → FindInt+cast；
+  InMillisecondsSinceUnixEpoch；NOTREACHED；Registry → NoDestructor
+  （-Wexit-time-destructors）；HexEncode(span)；OnLocalReadDone 转
+  public；**.h 缺 .cc 在用的两个成员**（pending_remote_/local_creds_，
+  编译器还没走到就会炸）；外加一个逻辑 bug：解密端用 FindInt 读
+  dc/dm，但线格式是字符串（推送端 NumberToString）→ 永远得 0。
+- 教训固化：**gen_114 的暂存源在 re-baseline 前不算"validated"** ——
+  §3 验证过的只有 PasswordStore 面；base/ 面必须同样过 header。
+  156 基准头已入 chromium-cache（values.h/time.h/check_op.h/
+  string_number_conversions.h/checkbox.h）。
+- /home/z 快照第 4 次回滚（退到 4cafe3b）→ origin 恢复 1f7fd9f。
+  161/161 + GATE 23 + sanity + 全链 lint 绿。**APK #219 + Linux #80
+  @ d306316**；Windows 等绿后派发。
 **UPDATE ~Dec-12 ~2x:xxZ — #217 RED(gni 注册缺失) → 236；PATCH_114 desktop 波落地（114+237）@ a73d71a，APK #218 + Linux #79：**
 - #217 死因唯一：235 建了新 .java 但没注册进 chrome_java_sources.gni
   → javac "cannot find symbol: AegisPasskeyProvider"。236 = 一行注册
