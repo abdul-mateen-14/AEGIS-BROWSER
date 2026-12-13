@@ -105,6 +105,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-12 ~2x:xxZ — #217 RED(gni 注册缺失) → 236；PATCH_114 desktop 波落地（114+237）@ a73d71a，APK #218 + Linux #79：**
+- #217 死因唯一：235 建了新 .java 但没注册进 chrome_java_sources.gni
+  → javac "cannot find symbol: AegisPasskeyProvider"。236 = 一行注册
+  （054/087 同款流程）。教训强化：**新 .java 文件 = 必须同时加 .gni
+  行**，gen 脚本里加断言（下波生效）。
+- 用户点名 desktop UI 按提案实现 → 提案 = docs/PATCH_114_PLAN.md
+  （desktop Aegis Passwords 同步引擎 + Aegis ID 对话框开关；112/113
+  从未落链，"rides next desktop wave" = 现在这个波）。
+- 114：暂存源重验（include lint + git apply --check 绿）后按**原编号
+  114 原位落链**（锚点文件自 108 零漂移：profiles/BUILD.gn +
+  aegis_id_manager.cc 只有 108 动过）；引擎 = per-profile C++
+  aegis_password_sync（E2E 封铅 push/pull、store 观察者、状态文件、
+  会话钩子）。
+- 237：计划 §7 的 UI 开关 = 账户状态下的 checkbox 行；
+  views::Checkbox @ ui/views/controls/button/checkbox.h（M156 位置，
+  API 对 tag 验证过：ctor=(label, callback)、SetChecked/GetChecked），
+  回调 0 参式样 = 对话框现有 OnSetAvatarClicked 同款。
+- 160/160 + 全链 include lint OK + GATE 23 + sanity 全绿。
+  **APK #218 @ 0f4c161；Linux #79（desktop 波，计划 §8 Linux 先行）@
+  a73d71a**。Windows 车道等 Linux 过了再派（同一补丁集）。
+- /home/z 快照本轮又回滚一次（第 3 次，退到 4cafe3b）→ origin 恢复。
 **UPDATE ~Dec-12 ~1x:xxZ — 三车道全绿（#216/#78/#101）→ 234 同步修复 + 235 passkeys 波1 @ 6d65e3d，APK #217：**
 - 用户三请求：runners / passkeys / 密码同步。核对 workflow：runs-on =
   ubuntu-24.04 + windows-latest（GitHub 托管）——"启动 runner" = 派发
