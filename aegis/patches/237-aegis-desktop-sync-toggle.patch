@@ -1,0 +1,94 @@
+# 237 - desktop: password-sync toggle in the Aegis ID dialog (2026-12-12)
+# PATCH_114_PLAN section 7: the engine (patch 114, same wave) defaults to
+# enabled after sign-in; this patch surfaces the planned toggle as a
+# checkbox row under the account status, visible only in the signed-in
+# state, same idiom as the dialog's existing rows (MdTextButton-style
+# PressedCallback with a zero-arg handler, exactly like
+# OnSetAvatarClicked, which compiles green today).
+# API used: AegisPasswordSync::ForProfile(profile)->enabled()/SetEnabled.
+# views::Checkbox lives at ui/views/controls/button/checkbox.h at 156
+# (ctor = (label, PressedCallback); SetChecked/GetChecked) - verified
+# against the tag, not memory.
+--- a/chrome/browser/ui/views/profiles/aegis_id_dialog.cc
++++ b/chrome/browser/ui/views/profiles/aegis_id_dialog.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_observer.h"
+ #include "chrome/browser/ui/views/profiles/aegis_id_manager.h"
++#include "chrome/browser/ui/views/profiles/aegis_password_sync.h"
+ #include "skia/ext/image_operations.h"
+ #include "third_party/skia/include/codec/SkCodec.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+@@ -33,6 +34,7 @@
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_policy.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
++#include "ui/views/controls/button/checkbox.h"
+ #include "ui/views/controls/button/md_text_button.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
+@@ -224,6 +226,7 @@
+   void OnSignInClicked();
+   void OnCreateClicked();
+   void OnSignOutClicked();
++  void OnSyncToggleChanged();
+   void OnSignInDone(bool ok, const std::u16string& message);
+   void OnDevicesFetched(bool ok,
+                         std::vector<AegisDeviceInfo> devices,
+@@ -254,6 +257,7 @@
+   raw_ptr<views::MdTextButton> set_avatar_button_ = nullptr;
+   raw_ptr<views::View> devices_container_ = nullptr;
+   raw_ptr<views::MdTextButton> signout_button_ = nullptr;
++  raw_ptr<views::Checkbox> sync_toggle_ = nullptr;
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+ 
+   // Must stay last: replies bound to it are dropped once destruction starts.
+@@ -369,6 +373,21 @@
+           u"Set profile picture\u2026"));
+   account_container_->AddChildView(std::move(avatar_row));
+ 
++  // AEGIS (patch 237): the password-sync toggle from
++  // PATCH_114_PLAN section 7, under the account status. Only
++  // visible in the signed-in state (the engine exists per-profile
++  // and defaults to enabled at session unlock).
++  auto sync_row = std::make_unique<views::View>();
++  sync_row->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 4));
++  sync_toggle_ = sync_row->AddChildView(
++      std::make_unique<views::Checkbox>(
++          u"Sync passwords across devices",
++          base::BindRepeating(
++              &AegisIdSignInDialog::OnSyncToggleChanged,
++              base::Unretained(this))));
++  account_container_->AddChildView(std::move(sync_row));
++
+   auto devices = std::make_unique<views::View>();
+   devices->SetLayoutManager(std::make_unique<views::BoxLayout>(
+       views::BoxLayout::Orientation::kVertical, gfx::Insets(), 4));
+@@ -415,6 +434,11 @@
+     who = manager_->username() + u" \u2022 " + manager_->email();
+   }
+   status_label_->SetText(u"Signed in as " + who);
++  // AEGIS (patch 237): mirror the engine's persisted enabled flag.
++  if (sync_toggle_ && profile_) {
++    sync_toggle_->SetChecked(
++        AegisPasswordSync::ForProfile(profile_)->enabled());
++  }
+ 
+   // Cached avatar first (survives restarts); pull once per session when
+   // nothing is cached yet.
+@@ -511,6 +535,14 @@
+     return;
+   }
+   RefreshState();
++}
++
++void AegisIdSignInDialog::OnSyncToggleChanged() {
++  // AEGIS (patch 237): persist the user's choice; the engine keeps
++  // state when disabled (no push, no pull, nothing wiped).
++  if (!sync_toggle_ || !profile_) return;
++  AegisPasswordSync::ForProfile(profile_)->SetEnabled(
++      sync_toggle_->GetChecked());
+ }
+ 
+ void AegisIdSignInDialog::OnSignOutClicked() {
