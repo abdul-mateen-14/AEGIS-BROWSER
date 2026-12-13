@@ -1,0 +1,16 @@
+# 236 - fix-forward: register AegisPasskeyProvider (2026-12-12)
+# APK #217 javac: AegisPasswordsSettings.java:310 "cannot find symbol:
+# variable AegisPasskeyProvider". Patch 235 created the source file but
+# never added it to chrome_java_sources.gni, so the java target never
+# compiled it (every new .java file needs its own sources entry - same
+# registration 054/087 did for their settings classes). One line.
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -67,6 +67,7 @@
+   "java/src/org/chromium/chrome/browser/aegis/dock/AegisTopToolbar.java",
+   "java/src/org/chromium/chrome/browser/about_settings/AboutChromeSettings.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java",
++  "java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
