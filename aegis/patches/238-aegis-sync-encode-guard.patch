@@ -1,0 +1,39 @@
+# 238 - fix-forward: catch encode errors per store item (2026-12-12)
+# APK #218 javac: AegisPasswordSync.java:474-476 "unreported exception
+# JSONException". Patch 234 added the store-snapshot loop whose
+# JSONObject.put chain throws the checked JSONException; the vault loop
+# below it was already wrapped (catch Exception), this one was not.
+# Per-item granularity mirrors that catch: one bad item is skipped and
+# logged, the rest still push; the vault-only retry story is unchanged.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -468,13 +468,22 @@
+                         "store snapshot failed - vault-only push");
+             } else {
+                 for (PasswordStoreCredential cred : creds) {
+-                    String key = cred.getUrl().getSpec() + "|"
+-                            + cred.getUsername();
+-                    local.put(key, new JSONObject()
+-                            .put("url", cred.getUrl().getSpec())
+-                            .put("username", cred.getUsername())
+-                            .put("password", cred.getPassword())
+-                            .toString());
++                    // AEGIS (patch 238): JSONObject.put throws the checked
++                    // JSONException; never let one bad item abort the whole
++                    // snapshot (same posture as the vault loop below).
++                    try {
++                        String key = cred.getUrl().getSpec() + "|"
++                                + cred.getUsername();
++                        local.put(key, new JSONObject()
++                                .put("url", cred.getUrl().getSpec())
++                                .put("username", cred.getUsername())
++                                .put("password", cred.getPassword())
++                                .toString());
++                    } catch (Exception encodeError) {
++                        android.util.Log.w("AegisPasswordSync",
++                                "store item encode failed - skipped",
++                                encodeError);
++                    }
+                 }
+             }
+         }
