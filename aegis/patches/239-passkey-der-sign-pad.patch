@@ -1,0 +1,44 @@
+# 239 - fix-forward: DER sign pad in the passkey provider (2026-12-12)
+# Device: "self-test failed: stage verify: roundtrip failed" (Passwords
+# page, APK #219). Reproduced by the exact Python replica of the byte
+# logic (FAIL round 1): derToRaw drops the 0x00 sign pad of a 33-byte
+# DER integer and rawToDer never re-added it, so a raw top byte >= 0x80
+# re-encoded as a NEGATIVE integer and verify() is false. derPositiveInt
+# prepends the pad; replica after the same change: PASS 1000/1000.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -79,8 +79,8 @@
+         if (raw.length != 64) {
+             throw new IllegalArgumentException("raw signature must be 64");
+         }
+-        byte[] r = stripLeadingZeros(raw, 0, 32);
+-        byte[] s = stripLeadingZeros(raw, 32, 32);
++        byte[] r = derPositiveInt(stripLeadingZeros(raw, 0, 32));
++        byte[] s = derPositiveInt(stripLeadingZeros(raw, 32, 32));
+         int len = 2 + r.length + 2 + s.length;
+         byte[] der = new byte[2 + len];
+         der[0] = 0x30;
+@@ -153,6 +153,23 @@
+                 .copyOfRange(der, offset, offset + len)));
+     }
+ 
++    /**
++     * DER positive INTEGER bytes: prepend a 0x00 pad when the top bit of
++     * the first magnitude byte is set (two's-complement sign). Without it
++     * a raw value rebuilt from a 33-byte DER integer re-encodes as a
++     * NEGATIVE integer and the verifier rejects it - the device report
++     * behind this fix was "stage verify: roundtrip failed".
++     */
++    private static byte[] derPositiveInt(byte[] magnitude) {
++        if (magnitude.length > 0 && magnitude[0] < 0) {
++            byte[] padded = new byte[magnitude.length + 1];
++            padded[0] = 0;
++            System.arraycopy(magnitude, 0, padded, 1, magnitude.length);
++            return padded;
++        }
++        return magnitude;
++    }
++
+     /** The minimal positive slice without leading zero octets. */
+     private static byte[] stripLeadingZeros(byte[] raw, int from, int len) {
+         while (len > 1 && raw[from] == 0 && (raw[from + 1] & 0x80) == 0) {
