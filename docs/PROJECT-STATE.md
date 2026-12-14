@@ -105,6 +105,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-12 ~4x:xxZ — r-user 实机报告（APK #219 截图）：passkey 自检败 + 密码页卡片不一致 + trail 移除；Linux #80 二轮红 → 239/240/114-r2 @ e16beae，APK #220 + Linux #81：**
+- **passkey（239）**：自检挂 "stage verify: roundtrip failed"。字节级
+  Python 复刻（scripts/passkey_roundtrip_test.py）第 1 轮即复现：
+  derToRaw 正确丢掉 33 字节 DER 整数的 0x00 符号垫，rawToDer 不补回
+  —— raw 首字节 ≥0x80 会被重编成**负整数**，verify 必败（≈100% 签名
+  中招）。derPositiveInt() 补垫；复刻同改后 **1000/1000 PASS**。
+  教训：**算法肉眼全对 ≠ 对——先复刻实测再改**（这次手推两轮全"正确"）。
+- **UI（240）**：卡片不一致 = Chrome adapter 的逐行决定，动态/静态行
+  都可能裸。确定性修法 = 全页统一显式行布局
+  （aegis_pw_row.xml + 圆角 ripple drawable）+ 空用户名 "(no username)"
+  占位（半高卡片的根因）。
+- **trail（240）**：patch 213 的 aegis-trail 面包屑 + Downloads 发布
+  （build-189 验尸用）按 r-user 要求移除；崩溃捕获/安全模式/计数保留。
+  无外部调用者 = 单文件干净摘除。
+- **Linux #80 二轮（114-r2）**：全部对 156 头文件 + **已编译绿的 108**
+  核实——SharedURLLoaderFactory 转换只是缺 include
+  （shared_url_loader_factory.h + url_response_head.mojom.h）；
+  unbounded 变体 → DownloadToString + 1 MiB 上限（108 式）；
+  expected::ok() → has_value()；**bind 顺序**：reply 的 Run 结果在
+  绑定参数之后追加 → ApplyRemoteItems(next_cursor, decrypted) 换序
+  （static_assert 的 ParamCanBeBound<1, long, base::ListValue> 就是证据）。
+- 163/163 + GATE 23 + sanity + lint 绿。**APK #220 + Linux #81 @ e16beae**。
 **UPDATE ~Dec-12 ~3x:xxZ — #218 RED(234 受检异常) + #79 RED(引擎 base API 凭记忆) → 114 重基线 + 238 @ d306316，APK #219 + Linux #80：**
 - #218：234 新增的 store 快照循环 `JSONObject.put`（受检）没接 →
   238 = 每项 catch Exception（对齐下面 vault 循环式样，坏项跳过其余照推）。
