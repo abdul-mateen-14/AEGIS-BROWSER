@@ -1,0 +1,23 @@
+# 241 - register 240's new resources in chrome_java_resources.gni
+# APK #220: aapt/gn check "Found files not listed in the sources list of
+# the BUILD.gn target" for res/layout/aegis_pw_row.xml and
+# res/drawable/aegis_pw_row_bg.xml - the android resources target uses an
+# explicit list, every other aegis resource is registered there too.
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -259,6 +259,7 @@
+   "java/res/drawable/aegis_logo_dark.xml",
+   "java/res/drawable/aegis_logo_light.xml",
+   "java/res/drawable/aegis_logo_glass.xml",
++  "java/res/drawable/aegis_pw_row_bg.xml",
+   "java/res/drawable/aegis_url_pill.xml",
+   "java/res/drawable/aegis_ic_find.xml",
+   "java/res/drawable/aegis_ic_pwa.xml",
+@@ -465,6 +466,7 @@
+   "java/res/layout/account_chooser_dialog_item.xml",
+   "java/res/layout/account_chooser_dialog_title.xml",
+   "java/res/layout/account_management_account_row.xml",
++  "java/res/layout/aegis_pw_row.xml",
+   "java/res/layout/auto_pip_permission_dialog.xml",
+   "java/res/layout/auto_sign_in_first_run_dialog.xml",
+   "java/res/layout/autofill_ai_loading_dialog.xml",
