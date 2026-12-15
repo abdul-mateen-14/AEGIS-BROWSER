@@ -1,0 +1,145 @@
+# 242 - sync tombstone proof-of-life (2026-12-15)
+# APK #222 user report: the update "wiped all the saved passwords" and
+# sync could not bring them back; the passkey vault also shows 0
+# credentials. The wipe was NOT caused by the update's code touching the
+# store - it is the patch-228 tombstone diff racing an unproven empty
+# read, with two holes left by patch 234's guard:
+# 1. getAllCredentials() returns an EMPTY NON-NULL list while its async
+#    load is still running. Patch 234 only checks for null (exception),
+#    so the first cycle after an update/launch sees storeReady=true with
+#    an empty map and tombstones every item of the last pushed snapshot.
+# 2. Vault tombstones were explicitly left unguarded ("always-readable
+#    file") - a fresh/key-rotated vault file reads empty and tombstones
+#    every passkey entry.
+# In both cases the server vault gets mass-deleted, and the next pull
+# applies the tombstones locally - completing the wipe on every device.
+# Fix (proof-of-life): a side may only push tombstones after it showed a
+# NON-EMPTY snapshot at least once in this process. Deferred vanishes
+# keep their old snapshot value (coherent diff state, no phantom re-adds
+# later) and the deferred count is surfaced in the cycle summary so the
+# behaviour is visible on the Passwords page. Trade-off: a legitimate
+# "delete everything" performed on a device that has not yet shown a
+# non-empty store this session defers (safe direction - data kept, sync
+# converges on the next verified cycle).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -99,6 +99,17 @@
+     private boolean mDirty;
+     private @Nullable String mLastSkipReason;
+     private boolean mApplyingRemote;
++    // AEGIS (patch 242): proof-of-life. A tombstone may only be pushed
++    // for a side that has shown at least one NON-EMPTY snapshot in this
++    // process. getAllCredentials() returns an EMPTY non-null list before
++    // its async load completes (no exception - patch 234's null check
++    // does not see it) and the vault file can read empty on a fresh
++    // install or key rotation; both diff against the populated snapshot
++    // and mass-delete server-side. That emptied the server vault in the
++    // APK #222 report (Dec 15): tombstones then pulled back and applied,
++    // deleting the local copies too.
++    private boolean mEverNonEmptyPassword;
++    private boolean mEverNonEmptyVault;
+     private int mConflictRetries;
+     private @Nullable Runnable mTick;
+     private @Nullable Runnable mPendingChange;
+@@ -467,6 +478,9 @@
+                 android.util.Log.w("AegisPasswordSync",
+                         "store snapshot failed - vault-only push");
+             } else {
++                // AEGIS (patch 242): a non-empty read is the only proof
++                // that this snapshot saw the real store.
++                mEverNonEmptyPassword |= !creds.isEmpty();
+                 for (PasswordStoreCredential cred : creds) {
+                     // AEGIS (patch 238): JSONObject.put throws the checked
+                     // JSONException; never let one bad item abort the whole
+@@ -489,7 +503,10 @@
+         }
+         if (mVault != null) {
+             try {
+-                for (AegisPwVault.Entry entry : mVault.list()) {
++                java.util.List<AegisPwVault.Entry> vaultEntries =
++                        mVault.list();
++                mEverNonEmptyVault |= !vaultEntries.isEmpty();
++                for (AegisPwVault.Entry entry : vaultEntries) {
+                     String key = AegisPwVault.KEY_PREFIX + entry.id;
+                     local.put(key, new JSONObject()
+                             .put("entry", entry.toJson()).toString());
+@@ -504,15 +521,18 @@
+         final int removedF = removed;
+         final int passkeyF = passkeyPulled;
+         final boolean storeReadyF = storeReady;
++        final boolean pwProvenF = mEverNonEmptyPassword;
++        final boolean vaultProvenF = mEverNonEmptyVault;
+         mExecutor.execute(() -> pushDiff(callback, local, versions,
+-                storeReadyF, insertedF, updatedF, removedF,
+-                passkeyF));
++                storeReadyF, pwProvenF, vaultProvenF, insertedF,
++                updatedF, removedF, passkeyF));
+     }
+ 
+     /** Push phase: snapshot diff + tombstones, then persistence. */
+     private void pushDiff(@Nullable Callback callback,
+             Map<String, String> local, Map<String, Long> versions,
+-            boolean storeReady, int inserted, int updated,
++            boolean storeReady, boolean pwProven, boolean vaultProven,
++            int inserted, int updated,
+             int removed, int passkeyPulled) {
+         JSONObject last;
+         try {
+@@ -536,16 +556,21 @@
+             }
+         }
+         JSONArray names = last.names();
++        java.util.List<String> deferredKeys = new ArrayList<>();
+         if (names != null) {
+             for (int i = 0; i < names.length(); i++) {
+                 String key = names.optString(i);
+                 if (local.containsKey(key)) continue;
+-                // AEGIS (patch 234): tombstones need a readable store.
+-                // The patch-228 storm: an empty snapshot (store still
+-                // initialising) tombstoned every password server-side.
+-                // Password deletions now wait for a reliable snapshot;
+-                // vault deletions stay live (always-readable file).
+-                if (!storeReady && !key.startsWith(AegisPwVault.KEY_PREFIX)) {
++                // AEGIS (patch 242): proof-of-life replaces patch 234's
++                // readability check. A readable-but-empty read (async
++                // store load not done; fresh vault file) must never
++                // tombstone a populated snapshot - that is the storm
++                // that emptied the server vault in the APK #222 report.
++                boolean vaultKey = key.startsWith(AegisPwVault.KEY_PREFIX);
++                boolean proven = vaultKey ? vaultProven
++                        : (storeReady && pwProven);
++                if (!proven) {
++                    deferredKeys.add(key);
+                     continue;
+                 }
+                 // Patch 228 fix: the item vanished locally - push a
+@@ -601,13 +626,28 @@
+             snap.append(JSONObject.quote(e.getKey())).append(':')
+                     .append(JSONObject.quote(e.getValue()));
+         }
++        // AEGIS (patch 242): deferred vanishes keep their OLD snapshot
++        // value so the diff state stays coherent - the next verified
++        // cycle re-diffs them instead of re-pushing phantom adds.
++        for (String dk : deferredKeys) {
++            if (local.containsKey(dk)) continue;
++            String oldVal = last.optString(dk);
++            if (oldVal.isEmpty()) continue;
++            if (!first) snap.append(',');
++            first = false;
++            snap.append(JSONObject.quote(dk)).append(':')
++                    .append(JSONObject.quote(oldVal));
++        }
+         snap.append('}');
+         writeVersions(versions);
+         prefs().edit().putString(SNAPSHOT_KEY, snap.toString()).apply();
+         int pushed = changes.size();
+         String summary = "Synced - " + (inserted + passkeyPulled)
+                 + " new, " + updated + " updated, " + removed
+-                + " deleted, " + pushed + " uploaded";
++                + " deleted, " + pushed + " uploaded"
++                + (deferredKeys.isEmpty() ? ""
++                        : "; " + deferredKeys.size() + " deletes deferred"
++                          + " (side not verified yet)");
+         finishCycle(callback, true, summary);
+     }
+ 
