@@ -105,6 +105,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-15 ~x:xxZ — #221/#82 双红 → 240-r2 + 114-r4 @ 1e7e6a8，APK #222 + Linux #83：**
+- **APK #221 红（240-r2）**：23x javac "cannot find symbol
+  breadcrumb(String)"（ChromeTabbedActivity + AegisDockView）——
+  **240 的 no-trail 轮删了 breadcrumb 方法却留下 213-231 加的 ~26 个
+  调用点**，链内自相矛盾。修复 = 保留 trail 文件/Downloads 发布的移除
+  （user ask 不动），breadcrumb 恢复为 **Log.i-only 桩**：调用点全编译、
+  零级联编辑（清 26 个调用点会引发 213-223 的多轮 +/- 上下文级联）。
+- **Linux #82 红（114-r4）**：只剩 1 条错——114-r3 只把析构转了 public
+  给 default_delete，**构造函数还是 private**，make_unique 不可达
+  （aegis_password_sync.cc:173）。ctor 移进 public 段，gen_114 regen
+  1280 行。
+- **流程教训（两条）**：(1) grep 根因时 **cwd 错位造成全链"零匹配"
+  假阴性**——一度误判为银行化旧树污染，本地 164 链重建后 26 处匹配
+  立即戳穿；(2) 删一个被多处引用的符号时，**必须先 grep 全链调用点**
+  再删（240 只删定义没删调用点 = 两轮后才暴露）。
+- 沙箱回收把本地 repo 卷回 55-补丁时代，已 git reset 回远端 36374bd
+  再叠修复。preflight **164/164** + 双 GATE 23 + sanity + lint 绿。
+  **APK #222 + Linux #83 @ 1e7e6a8**。
 **UPDATE ~Dec-12 ~5x:xxZ — #220/#81 双红 → 241 + 114-r3 @ aa37800，APK #221 + Linux #82：**
 - **APK #220 红（241）**：aapt/gn check "Found files not listed in the
   sources list" —— 240 加的两个 res 文件没登记进
