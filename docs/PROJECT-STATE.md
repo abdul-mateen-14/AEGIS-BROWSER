@@ -105,6 +105,38 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-15 ~x+1:xxZ — APK #222 绿但用户报数据清空 + passkey 不工作 → 242 proof-of-life @ de38543，APK #223 + Linux #84：**
+- **根因（密码+passkey 全清空）= 不是 update 代码动了存储**，是 228 的
+  tombstone 差异推送撞上"未验证的空读"，234 的守卫有两个洞：
+  1. `getAllCredentials()` 异步加载未完成时返回**空但非 null 的列表**
+     （不抛异常）——234 只查 null；更新/首启后的第一个周期
+     storeReady=true + 空快照 → 把上次推送快照的每一条都 tombstone
+     上传 → 服务器清空；
+  2. vault tombstone（passkey）**完全没守卫**（234 明说
+     "always-readable file"）——全新/key 轮换的 vault 文件读空 →
+     passkey 条目全部 tombstone。
+  下个周期 pull 把 tombstone 拉回来 `removePasswordCredential` 逐条
+  删本地 = 全端清空。视频证据吻合：同步全零、vault 0、门户端账号/
+  设备/1 passkey 正常。
+- **修复 242 = proof-of-life**：一个侧在本次进程内**至少出现过一次
+  非空快照**才允许推 tombstone（密码侧还要求 storeReady）；被推迟的
+  消失项保留旧快照值（差分状态连贯，不会幽灵重推）；推迟数量进
+  周期摘要（页面上可见 "N deletes deferred"）。权衡：合法"全删"若在
+  未验证会话里发生会推迟（安全方向：保数据，下个验证周期收敛）。
+- **恢复评估（诚实）**：本地 LoginDatabase 与 vault 已被 tombstone
+  应用删除；恢复只能靠用户自己的同步服务器（am.infy.uk 后端）——若
+  服务器软删除（保留 deleted=1 的密文 payload）或 DB 备份存在，可从
+  服务端恢复；仓库内无服务端代码。提醒用户若有第二台 Android 设备
+  且**更新后没同步过**，其 `aegis_prefs` 的 SNAPSHOT_KEY 仍存有全部
+  密码明文 JSON——**先断网再导出**。
+- **passkey "还不工作" = 符合 235 的波次计划**：wave 1 只发了加密核
+  （P-256/COSE 自检通过 = "Passkey engine" 卡）；WebAuthn 接线
+  （AuthenticatorImpl 路由）= wave 2 多波工程，未实现——de-Googled
+  无 GMS，navigator.credentials 死路。门户 "Add passkey" 没反应 =
+  浏览器无 authenticator，不是回归。
+- 沙箱回收再次把 repo 卷回 54 补丁时代（本回合第 2 次），重置回
+  f8d0730 后叠修。preflight **165/165** + GATE 23 + sanity + lint 绿。
+  **APK #223 + Linux #84 @ de38543**。
 **UPDATE ~Dec-15 ~x:xxZ — #221/#82 双红 → 240-r2 + 114-r4 @ 1e7e6a8，APK #222 + Linux #83：**
 - **APK #221 红（240-r2）**：23x javac "cannot find symbol
   breadcrumb(String)"（ChromeTabbedActivity + AegisDockView）——
