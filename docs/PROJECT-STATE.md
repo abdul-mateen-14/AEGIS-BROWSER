@@ -105,6 +105,25 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-12 ~5x:xxZ — #220/#81 双红 → 241 + 114-r3 @ aa37800，APK #221 + Linux #82：**
+- **APK #220 红（241）**：aapt/gn check "Found files not listed in the
+  sources list" —— 240 加的两个 res 文件没登记进
+  chrome_java_resources.gni（Chromium 的 android 资源目标 = 显式清单，
+  236 的 passkey 资源就是这么登记的）。241 = 在排序好的 drawable/layout
+  组里插入两行。
+- **Linux #81 红（114-r3）**：**上一轮 sort|head 截断了错误清单**——
+  真实剩余 4 处：
+  1. `OnLoginsRetained` 纯虚没实现（#80 就有，被截掉）→
+     StartPull("store_retained")；abstract-class + private-dtor 两条
+     都是它的下游（dtor 转 public 给 registry 的 default_delete）；
+  2. 156 的 `base::Base64Encode` = 单参返回值版；
+  3. `OnRefreshReply` 形状错（假设了带 status 的回调 API）→ 照抄
+     108 的 OnLoadComplete：loader 先移出、status 从 ResponseInfo 头读；
+  4. 第三处也是最后一处 unbounded 下载 → DownloadToString + 1 MiB。
+- **流程教训**：错误日志**先全量入台账再修**，sort+head 会把同文件
+  的后续错误藏进下一轮（本次 = 80 的抽象类错误被 8 行截断掩盖一轮）。
+- gen_241/gen_114 regen + preflight **164/164** + GATE 23 + sanity +
+  lint 绿。**APK #221 + Linux #82 @ aa37800**。
 **UPDATE ~Dec-12 ~4x:xxZ — r-user 实机报告（APK #219 截图）：passkey 自检败 + 密码页卡片不一致 + trail 移除；Linux #80 二轮红 → 239/240/114-r2 @ e16beae，APK #220 + Linux #81：**
 - **passkey（239）**：自检挂 "stage verify: roundtrip failed"。字节级
   Python 复刻（scripts/passkey_roundtrip_test.py）第 1 轮即复现：
