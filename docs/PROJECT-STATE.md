@@ -105,6 +105,36 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE ~Dec-15 ~x+2:xxZ — #223/#84 绿（242 在用户手上）→ 新截图三诉求 → 243+244 @ b780083，APK #224 + Linux #85：**
+- **截图取证**：密码回来了 2 条（用户已重存）；"Add password" 裸行 +
+  "Passkeys" 标题半卡。根因：**240 的 setLayoutResource(aegis_pw_row)
+  对顶层静态行不生效**，其行背景 `?android:attr/colorBackgroundFloat
+  ing` 在 Chromium settings 主题里解析成页面背景（卡隐形）；截图里
+  可见的卡全部来自**适配器对分类子行的卡片化**（密码行间距大 = 适配
+  器卡，非 aegis_pw_row）。左下黑圆钮 = Infinix 系统悬浮助手，非 app
+  UI（已排除）。
+- **243 = 确定性重沟**：Add password 每次 reloadList 重挂为密码分类
+  末子行；Add passkey entry 同理挂 passkeys 分类；Sync/Export/Import
+  入新 "Backup & sync" 分类（静态子行，永不 removeAll）；行背景改用
+  显式 `@color/aegis_pw_card_surface`（明 #FFF / 夜 token）。
+- **244 = passkey wave 2a（WebAuthn 逻辑层）**：回答"passkey 还不工
+  作"——wave 1 只有密码学核，**没有任何 WebAuthn 结构**，门户
+  "Add passkey" 无从消费。244 叠上：makeCredential（credentialId +
+  authData 含 attested credential data + clientDataJSON + none 格式
+  attestation）、getAssertion（raw r||s 签名 authData||SHA256(clientD
+  ataJSON)）、webauthnSelfTest（make→get→verify 对线规）。页面
+  "Passkey engine" 行升级为 "P-256 + COSE + WebAuthn make/get OK"。
+  **wave 3 = AuthenticatorImpl 路由 + 确认 UI（门户按钮端到端能用就
+  靠它），已排队**。
+- **desktop 提案（Liquid Glass Glassbar）已读并排期**：零 chrome，
+  玻璃胶囊 640×44（trust line + 3 favicon tabs + +N + caption 集群）
+  ↔ 6px 左边轨；ship 序列 M1 胶囊（无边框窗+信任线+omnibox 闭环）→
+  M2 悬停/自动隐藏/边轨 → M3 玻璃面板（tab 网格/菜单/命令 omnibox）
+  → M4 主题/平台对齐；全部应用层、不动 compositor。**M1 = C++
+  views 工程，本轮末尾不盲补 C++（Linux 车道翻车教训），下回合首项
+  实施**。
+- preflight **167/167** + GATE 23 + sanity + lint 绿。
+  **APK #224 + Linux #85 @ b780083**。
 **UPDATE ~Dec-15 ~x+1:xxZ — APK #222 绿但用户报数据清空 + passkey 不工作 → 242 proof-of-life @ de38543，APK #223 + Linux #84：**
 - **根因（密码+passkey 全清空）= 不是 update 代码动了存储**，是 228 的
   tombstone 差异推送撞上"未验证的空读"，234 的守卫有两个洞：
