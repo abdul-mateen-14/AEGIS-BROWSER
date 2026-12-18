@@ -1,0 +1,237 @@
+# 244 - passkey wave 2a: WebAuthn logical layer (2026-12-15)
+# User report after APK #223: "passkeys still not working". Expected for
+# the engine card - wave 1 (235) proved the crypto core, but there was
+# NO WebAuthn structure (no clientDataJSON/authData/attestation/
+# assertion), so no relying party could consume anything. This patch
+# adds the wire-format layer on top of the wave-1 core:
+# - makeCredential(rpId, origin, challenge): credential id, authData
+#   (rpIdHash | UP|UV|AT | signCount | aaguid | credentialId | COSE
+#   ES256 key), clientDataJSON, "none"-format attestation object;
+# - getAssertion(...): authData (UP|UV) + raw r||s signature over
+#   authData || SHA256(clientDataJSON);
+# - webauthnSelfTest(): make -> get -> verify loop vs the wire rules.
+# The Passwords page "Passkey engine" row now proves the whole WebAuthn
+# chain on-device. Browser routing (AuthenticatorImpl -> provider +
+# vault, creation confirm UI) stays wave 3 - that is what will make the
+# portal "Add passkey" button work end to end.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -134,6 +134,191 @@
+         }
+     }
+ 
++    // ------------------------------------------------ wave 2: WebAuthn
++    // (patch 244) - the wire-format layer wave-3 AuthenticatorImpl
++    // routing will serve. Pure functions of the inputs; the vault
++    // persistence happens in the confirm-UI wave.
++
++    private static final int B64_FLAGS =
++            android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP
++                    | android.util.Base64.NO_PADDING;
++
++    /** URL-safe unpadded base64 (WebAuthn JSON conventions). */
++    private static String b64url(byte[] bytes) {
++        return android.util.Base64.encodeToString(bytes, B64_FLAGS);
++    }
++
++    private static byte[] b64decode(String text) {
++        return android.util.Base64.decode(text, B64_FLAGS);
++    }
++
++    private static byte[] utf8(String text) {
++        return text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
++    }
++
++    private static byte[] sha256(byte[] bytes)
++            throws java.security.GeneralSecurityException {
++        return java.security.MessageDigest.getInstance("SHA-256")
++                .digest(bytes);
++    }
++
++    /**
++     * Wave-2 makeCredential: a complete webauthn.create response -
++     * fresh P-256 keypair, 32-byte credential id, authData with
++     * attested credential data, clientDataJSON and a "none"-format
++     * attestation object (self-attestation; no attestation CA). The
++     * PKCS8 private key rides in the result so the confirm-UI wave can
++     * persist it into the vault.
++     */
++    public static org.json.JSONObject makeCredential(String rpId,
++            String origin, byte[] challenge)
++            throws java.security.GeneralSecurityException,
++                   org.json.JSONException {
++        java.security.KeyPair pair = createKeyPair();
++        byte[] credentialId = new byte[32];
++        new java.security.SecureRandom().nextBytes(credentialId);
++        byte[] cose = coseEs256PublicKey(
++                (java.security.interfaces.ECPublicKey) pair.getPublic());
++        // authData = rpIdHash(32) || flags(1) || signCount(4)
++        //            || aaguid(16) || credIdLen(2) || credentialId || cose
++        byte[] authData = new byte[37 + 18 + credentialId.length
++                + cose.length];
++        System.arraycopy(sha256(utf8(rpId)), 0, authData, 0, 32);
++        authData[32] = 0x45;                 // UP | UV | AT
++        authData[37 + 16] = (byte) ((credentialId.length >> 8) & 0xFF);
++        authData[37 + 17] = (byte) (credentialId.length & 0xFF);
++        System.arraycopy(credentialId, 0, authData, 37 + 18,
++                credentialId.length);
++        System.arraycopy(cose, 0, authData,
++                37 + 18 + credentialId.length, cose.length);
++        String clientData = new org.json.JSONObject()
++                .put("type", "webauthn.create")
++                .put("challenge", b64url(challenge))
++                .put("origin", origin)
++                .put("crossOrigin", false)
++                .toString();
++        return new org.json.JSONObject()
++                .put("credentialId", b64url(credentialId))
++                .put("privateKey", b64url(pair.getPrivate().getEncoded()))
++                .put("publicKey", b64url(pair.getPublic().getEncoded()))
++                .put("authData", b64url(authData))
++                .put("clientDataJSON", b64url(utf8(clientData)))
++                .put("attestationObject",
++                        b64url(cborAttestationNone(authData)));
++    }
++
++    /**
++     * Wave-2 getAssertion: the webauthn.get response - authData (UP|UV,
++     * signCount bumped) and the raw r||s ECDSA signature over
++     * authData || SHA256(clientDataJSON), exactly what a relying party
++     * (and wave-3 routing) verifies.
++     */
++    public static org.json.JSONObject getAssertion(String rpId,
++            String origin, byte[] challenge, String credentialId,
++            byte[] pkcs8PrivateKey)
++            throws java.security.GeneralSecurityException,
++                   org.json.JSONException {
++        java.security.PrivateKey key = java.security.KeyFactory
++                .getInstance("EC").generatePrivate(
++                        new java.security.spec.PKCS8EncodedKeySpec(
++                                pkcs8PrivateKey));
++        byte[] authData = new byte[37];
++        System.arraycopy(sha256(utf8(rpId)), 0, authData, 0, 32);
++        authData[32] = 0x05;                 // UP | UV
++        authData[36] = 0x01;                 // signCount 1
++        String clientData = new org.json.JSONObject()
++                .put("type", "webauthn.get")
++                .put("challenge", b64url(challenge))
++                .put("origin", origin)
++                .put("crossOrigin", false)
++                .toString();
++        byte[] clientBytes = utf8(clientData);
++        java.security.Signature signer =
++                java.security.Signature.getInstance("SHA256withECDSA");
++        signer.initSign(key);
++        signer.update(authData);
++        signer.update(sha256(clientBytes));
++        return new org.json.JSONObject()
++                .put("credentialId", credentialId)
++                .put("authData", b64url(authData))
++                .put("clientDataJSON", b64url(clientBytes))
++                .put("signature",
++                        b64url(derToRawSignature(signer.sign())));
++    }
++
++    /** CBOR map {fmt:"none", attStmt:{}, authData:bstr} (len < 256). */
++    private static byte[] cborAttestationNone(byte[] authData) {
++        byte[] out = new byte[21 + authData.length];
++        int o = 0;
++        out[o++] = (byte) 0xA3;              // map(3)
++        out[o++] = 0x63;                     // "fmt"
++        System.arraycopy(utf8("fmt"), 0, out, o, 3); o += 3;
++        out[o++] = 0x64;                     // "none"
++        System.arraycopy(utf8("none"), 0, out, o, 4); o += 4;
++        out[o++] = (byte) 0xA0;              // attStmt: map(0)
++        out[o++] = 0x68;                     // "authData"
++        System.arraycopy(utf8("authData"), 0, out, o, 8); o += 8;
++        out[o++] = (byte) 0x58;              // bstr, one length byte
++        out[o++] = (byte) authData.length;
++        System.arraycopy(authData, 0, out, o, authData.length);
++        return out;
++    }
++
++    /**
++     * Wave-2 proof: the full makeCredential -> getAssertion -> verify
++     * loop checked against the wire rules (rpIdHash matches the rpId,
++     * clientData type is webauthn.get, signature is raw 64-byte and the
++     * paired public key accepts it). Returns "" or the failing stage.
++     */
++    public static String webauthnSelfTest() {
++        try {
++            byte[] challenge = new byte[16];
++            new java.security.SecureRandom().nextBytes(challenge);
++            org.json.JSONObject created = makeCredential(
++                    "am.infy.uk", "https://am.infy.uk", challenge);
++            org.json.JSONObject assertion = getAssertion("am.infy.uk",
++                    "https://am.infy.uk", challenge,
++                    created.getString("credentialId"),
++                    b64decode(created.getString("privateKey")));
++            java.security.PublicKey publicKey = java.security.KeyFactory
++                    .getInstance("EC").generatePublic(
++                            new java.security.spec.X509EncodedKeySpec(
++                                    b64decode(
++                                            created.getString("publicKey"))));
++            byte[] authData = b64decode(assertion.getString("authData"));
++            byte[] clientBytes = b64decode(
++                    assertion.getString("clientDataJSON"));
++            byte[] signature = b64decode(assertion.getString("signature"));
++            if (!java.util.Arrays.equals(
++                    java.util.Arrays.copyOfRange(authData, 0, 32),
++                    sha256(utf8("am.infy.uk")))) {
++                return "stage rpIdHash: mismatch";
++            }
++            if (!new String(clientBytes,
++                    java.nio.charset.StandardCharsets.UTF_8)
++                    .contains("webauthn.get")) {
++                return "stage clientData: wrong type";
++            }
++            if (signature.length != 64) {
++                return "stage signature: not raw 64 bytes";
++            }
++            java.security.Signature verifier =
++                    java.security.Signature.getInstance("SHA256withECDSA");
++            verifier.initVerify(publicKey);
++            verifier.update(authData);
++            verifier.update(sha256(clientBytes));
++            if (!verifier.verify(rawToDerSignature(signature))) {
++                return "stage verify: assertion rejected";
++            }
++            return "";
++        } catch (RuntimeException | java.security.GeneralSecurityException
++                | org.json.JSONException failure) {
++            return failure.getClass().getSimpleName()
++                    + (failure.getMessage() != null
++                            ? " - " + failure.getMessage() : "");
++        }
++    }
++
+     /** Unsigned big-endian 32-byte encoding of a positive integer. */
+     private static byte[] fixed32(java.math.BigInteger value) {
+         byte[] bytes = value.toByteArray();
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -338,14 +338,21 @@
+             // DER->raw signature conversion and the COSE key encoding
+             // on this device, visible without logcat.
+             String selfTest = AegisPasskeyProvider.selfTest();
++            // AEGIS (patch 244): wave-2a proof - the full WebAuthn
++            // logical layer (makeCredential -> getAssertion -> verify)
++            // now runs on-device; the row says so instead of only the
++            // wave-1 crypto chain.
++            String webTest = AegisPasskeyProvider.webauthnSelfTest();
+             addRow(list,
+                     "Passkey engine",
+-                    selfTest.isEmpty()
+-                            ? "P-256 sign/verify + COSE encode OK - "
++                    selfTest.isEmpty() && webTest.isEmpty()
++                            ? "P-256 + COSE + WebAuthn make/get OK - "
+                                     + passkeys.size() + " credential"
+                                     + (passkeys.size() == 1 ? "" : "s")
+                                     + " in vault"
+-                            : "self-test failed: " + selfTest,
++                            : selfTest.isEmpty()
++                                    ? "WebAuthn core failed: " + webTest
++                                    : "self-test failed: " + selfTest,
+                     null);
+             if (error != null || passkeys.isEmpty()) {
+                 addRow(list,
