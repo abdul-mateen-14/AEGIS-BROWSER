@@ -105,6 +105,28 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-19 ~15:0xZ — #225 视频证据定案根因 → 246 wave-3a polyfill 桥 @ 1b395eb，APK #227 + Linux #88：**
+- 视频定案：门户 "Add passkey" 按下后**无弹窗无报错**——根因不是引擎（#225 引擎行已绿）而是
+  **路由缺失**：站点调 navigator.credentials → Chromium mojo Authenticator → Android 侧要
+  GMS Fido2，Aegis 无 GMS → promise 永不结算 → 门户静默吞掉。三个设备一样死。
+- **wave-3a（246，纯 Java）**：AegisWebAuthnBridge 对 Aegis 生态源（aegis-id.pages.dev +
+  Aegis search 子域）注入 navigator.credentials polyfill；页面请求入 window.__aegisWQ 队列，
+  350ms executeJavaScript 轮询 drain → 原生确认弹窗（"Create a passkey / Sign in with a
+  passkey"，Cancel = NotAllowedError('Cancelled') 正确语义）→ AegisPasskeyProvider 出证 →
+  vault.put 持久化（secret=PKCS8 私钥，note=userHandle:）→ 页面侧以 ArrayBuffer 解析（与真
+  API 同形）。UP|UV 旗标沿用 provider（无生物识别门禁，wave-4 记账）。
+- **上链前抓住一个会炸 CI 的错**：156 基座 API 是 evaluateJavaScript 不是 executeJavaScript
+  （chromium-cache WebContents.java 逐字核对）——4 处调用点修掉；gen_246 还修了幂等性
+  （链树残留旧应用导致 diff 重复插入，严格 git apply 拒绝 168/169）。
+- 本地验证全绿：preflight **169/169** + GATE 24 + sanity + lint + ecj -17 语法门 +
+  **node polyfill 往返测试 4/4**（challenge b64url 往返/ArrayBuffer 响应字节完整/拒绝路径/
+  UVPAA+ready 事件；测试台 scripts/test_polyfill.js，node stub DOMException/PublicKeyCredential）。
+- **APK #227 + Linux #88 @ 1b395eb**；#226（evaluateJavaScript 之前的坏版本）已手动取消。
+- 验收流程（装 #227 后）：门户 → Add passkey → 应弹 "Create a passkey / Use this device" →
+  确认 → 门户显示已注册 + 设置页 vault 出现该条目。**门户 11/29 那条旧凭据无法用于登录**
+  （私钥不在本机 vault，生成它的设备才有）——登录验证需用 #227 上新注册的 passkey。
+- wave-3b（下周期）：真 C++ AuthenticatorImpl 全站路由（CI 基座是完整 Chromium，栈齐全），
+  polyfill 届时只作生态源后备；provider 不变仍是密码学核心。
 **UPDATE Dec-19 ~08:0xZ — #224 设备证据：自检抓到 244 真 bug → 245 修复 @ 5991c05，APK #225 + Linux #86：**
 - **244 的自检行在设备上抓到真 bug**（自检设计的意义所在）：
   "WebAuthn core failed: ArrayIndexOutOfBounds - last destination index
