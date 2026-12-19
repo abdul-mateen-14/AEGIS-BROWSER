@@ -222,7 +222,7 @@
 +                            if (t.isDestroyed()) return;
 +                            WebContents wc = t.getWebContents();
 +                            if (wc == null || wc.isDestroyed()) return;
-+                            wc.executeJavaScript(POLYFILL_JS, null);
++                            wc.evaluateJavaScript(POLYFILL_JS, null);
 +                            startDrain(t, spec);
 +                            AegisCrashTrap.breadcrumb(
 +                                    "webauthn: injected " + aegisHost);
@@ -249,7 +249,7 @@
 +                    GURL url = tab.getUrl();
 +                    String now = url == null ? "" : url.getSpec();
 +                    if (!now.equals(spec)) return; // navigated away
-+                    wc.executeJavaScript(DRAIN_JS,
++                    wc.evaluateJavaScript(DRAIN_JS,
 +                            (JavaScriptCallback) result -> sExecutor
 +                                    .execute(() -> handleDrained(
 +                                            tab, spec, result)));
@@ -528,7 +528,7 @@
 +                if (tab.isDestroyed()) return;
 +                WebContents wc = tab.getWebContents();
 +                if (wc == null || wc.isDestroyed()) return;
-+                wc.executeJavaScript("window.__aegisWebauthnFinish('"
++                wc.evaluateJavaScript("window.__aegisWebauthnFinish('"
 +                        + reqId + "'," + ok + ",'" + payload + "')", null);
 +            } catch (Throwable t) {
 +                AegisCrashTrap.breadcrumb("webauthn finish threw: " + t);
