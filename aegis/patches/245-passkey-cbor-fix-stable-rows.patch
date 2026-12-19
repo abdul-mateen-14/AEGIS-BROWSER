@@ -1,0 +1,167 @@
+# 245 - passkey CBOR fix + stable passkey rows (2026-12-19)
+# APK #224 evidence: webauthnSelfTest caught a real bug on-device -
+# cborAttestationNone sized its buffer 21 + authData but the CBOR header
+# of {fmt:"none", attStmt:{}, authData:bstr} is 22 bytes (A3 + 63 "fmt"
+# + 64 "none" + A0 + 68 "authData" + 58 len), so the final copy
+# overflowed ("last destination index 186 out of bounds for byte[185]").
+# Reproduced byte-for-byte on a JVM harness with the real provider
+# source BEFORE this fix, and asserted green after.
+# Also from the #224 screenshot: the "Passkey engine" row rendered bare
+# - the settings adapter cards stable children but drops the card on a
+# freshly rebuilt FIRST child of an async-rebuilt category. The engine
+# row is now a STATIC XML first child of the passkeys category (only
+# its summary updates); vault reloads remove/re-add only rows keyed
+# aegis_pk_dyn_*; the re-attached "Add passkey entry" row drops its
+# previous instance first because the category is no longer wiped.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -246,9 +246,17 @@
+                         b64url(derToRawSignature(signer.sign())));
+     }
+ 
+-    /** CBOR map {fmt:"none", attStmt:{}, authData:bstr} (len < 256). */
++    /**
++     * CBOR map {fmt:"none", attStmt:{}, authData:bstr} (len < 256).
++     * Header is 22 bytes, counted pair by pair: 0xA3 map(3) | 0x63
++     * "fmt" | 0x64 "none" | 0xA0 map(0) | 0x68 "authData" | 0x58 len.
++     * Patch 244 sized the buffer 21 and the final authData copy
++     * overflowed by one byte - caught on-device by webauthnSelfTest
++     * ("last destination index 186 out of bounds for byte[185]") and
++     * reproduced on the JVM harness before this fix.
++     */
+     private static byte[] cborAttestationNone(byte[] authData) {
+-        byte[] out = new byte[21 + authData.length];
++        byte[] out = new byte[22 + authData.length];
+         int o = 0;
+         out[o++] = (byte) 0xA3;              // map(3)
+         out[o++] = 0x63;                     // "fmt"
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -81,6 +81,13 @@
+     private static final String PREF_LIST = "aegis_pw_list";
+     private static final String PREF_ADD = "aegis_pw_add";
+     private static final String PREF_PASSKEYS = "aegis_pw_passkeys";
++    // AEGIS (patch 245): static engine row inside the passkeys
++    // category - the adapter drops the card on a rebuilt FIRST child
++    // (APK #224 screenshot), so this row is declared in XML and only
++    // its summary is updated on reload.
++    private static final String PREF_ENGINE = "aegis_pw_engine";
++    /** Key prefix of rows a passkey reload may remove. */
++    private static final String PREF_PK_DYN = "aegis_pk_dyn_";
+     private static final String PREF_ADD_PASSKEY = "aegis_pw_addpasskey";
+     private static final String PREF_SYNC = "aegis_pw_sync";
+     private static final String PREF_EXPORT = "aegis_pw_export";
+@@ -127,9 +134,9 @@
+         // AEGIS (patch 240): one explicit row layout for every row of the
+         // page - Chrome's adapter rounded only some rows onto the card
+         // surface (a bare password row between carded ones, sync/export
+-        // below the passkey cards).
++        // below the passkey cards). Patch 245 adds the static engine row.
+         for (String key : new String[] {PREF_ADD, PREF_ADD_PASSKEY, PREF_SYNC,
+-                PREF_EXPORT, PREF_IMPORT, PREF_NOTE}) {
++                PREF_EXPORT, PREF_IMPORT, PREF_NOTE, PREF_ENGINE}) {
+             Preference preference = findPreference(key);
+             if (preference != null) {
+                 preference.setLayoutResource(R.layout.aegis_pw_row);
+@@ -317,7 +324,18 @@
+         if (list == null || mVault == null) return;
+         mVault.post(vault -> vault.list(), (result, error) -> {
+             if (!isAdded()) return;
+-            list.removeAll();
++            // AEGIS (patch 245): rebuild only the DYNAMIC rows. The
++            // adapter cards stable children but drops the card on a
++            // freshly rebuilt first child (APK #224: bare "Passkey
++            // engine"); the engine row is static XML now and the rows
++            // below it are replaced with keyed removals instead of a
++            // full category wipe.
++            for (int i = list.getPreferenceCount() - 1; i >= 0; i--) {
++                String rowKey = list.getPreference(i).getKey();
++                if (rowKey != null && rowKey.startsWith(PREF_PK_DYN)) {
++                    list.removePreference(list.getPreference(i));
++                }
++            }
+             // AEGIS (patch 209, r183 report): a vault entry without
+             // a credential id is a PASSWORD that older builds misfiled
+             // here (patch 205 fallback). It is not a passkey - hide it
+@@ -340,27 +358,28 @@
+             String selfTest = AegisPasskeyProvider.selfTest();
+             // AEGIS (patch 244): wave-2a proof - the full WebAuthn
+             // logical layer (makeCredential -> getAssertion -> verify)
+-            // now runs on-device; the row says so instead of only the
+-            // wave-1 crypto chain.
++            // runs on-device; the STATIC engine row's summary says so
++            // instead of only the wave-1 crypto chain (patch 245).
+             String webTest = AegisPasskeyProvider.webauthnSelfTest();
+-            addRow(list,
+-                    "Passkey engine",
+-                    selfTest.isEmpty() && webTest.isEmpty()
+-                            ? "P-256 + COSE + WebAuthn make/get OK - "
+-                                    + passkeys.size() + " credential"
+-                                    + (passkeys.size() == 1 ? "" : "s")
+-                                    + " in vault"
+-                            : selfTest.isEmpty()
+-                                    ? "WebAuthn core failed: " + webTest
+-                                    : "self-test failed: " + selfTest,
+-                    null);
++            Preference engineRow = findPreference(PREF_ENGINE);
++            if (engineRow != null) {
++                engineRow.setSummary(
++                        selfTest.isEmpty() && webTest.isEmpty()
++                                ? "P-256 + COSE + WebAuthn make/get OK - "
++                                        + passkeys.size() + " credential"
++                                        + (passkeys.size() == 1 ? "" : "s")
++                                        + " in vault"
++                                : selfTest.isEmpty()
++                                        ? "WebAuthn core failed: " + webTest
++                                        : "self-test failed: " + selfTest);
++            }
+             if (error != null || passkeys.isEmpty()) {
+                 addRow(list,
+                         error != null ? "Vault unavailable"
+                                 : "No passkey entries",
+                         error != null ? error
+                                 : "Imported passkey backups appear here",
+-                        null);
++                        PREF_PK_DYN + "empty");
+                 attachAddPasskeyRow(list);
+                 return;
+             }
+@@ -369,7 +388,7 @@
+             for (AegisPwVault.Entry entry : passkeys) {
+                 Preference row = addRow(list,
+                         entry.origin.isEmpty() ? "Passkey" : entry.origin,
+-                        entry.username, null);
++                        entry.username, PREF_PK_DYN + entry.id);
+                 row.setOnPreferenceClickListener(preference -> {
+                     showPasskeyDialog(context, entry);
+                     return true;
+@@ -385,6 +404,10 @@
+      * attachAddPasswordRow, re-created after every vault reload.
+      */
+     private void attachAddPasskeyRow(PreferenceCategory list) {
++        // AEGIS (patch 245): reloads no longer wipe the category, so
++        // drop the previous instance before re-attaching.
++        Preference previous = findPreference(PREF_ADD_PASSKEY);
++        if (previous != null) list.removePreference(previous);
+         Preference row = addRow(list, "Add passkey entry",
+                 "Import or back up a credential - entry fills come from"
+                         + " the device authenticator",
+--- a/chrome/android/java/res/xml/aegis_passwords_preferences.xml
++++ b/chrome/android/java/res/xml/aegis_passwords_preferences.xml
+@@ -21,7 +21,15 @@
+         android:title="Saved passwords" />
+     <PreferenceCategory
+         android:key="aegis_pw_passkeys"
+-        android:title="Passkeys" />
++        android:title="Passkeys">
++        <!-- patch 245: static first child - the adapter drops the card
++             on a rebuilt first child, so this row is declared here and
++             only re-summarised (see reloadPasskeys). -->
++        <Preference
++            android:key="aegis_pw_engine"
++            android:title="Passkey engine"
++            android:summary="Checking passkey engine..." />
++    </PreferenceCategory>
+     <PreferenceCategory
+         android:key="aegis_pw_backup"
+         android:title="Backup &amp; sync">
