@@ -105,6 +105,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-19 ~08:0xZ — #224 设备证据：自检抓到 244 真 bug → 245 修复 @ 5991c05，APK #225 + Linux #86：**
+- **244 的自检行在设备上抓到真 bug**（自检设计的意义所在）：
+  "WebAuthn core failed: ArrayIndexOutOfBounds - last destination index
+  186 out of bounds for byte[185]" = cborAttestationNone 的 CBOR 头
+  算成 21 字节，**实际 22**（A3 + 63"fmt" + 64"none" + A0 + 68"authDat
+  a" + 58len），authData 尾拷溢出 1 字节。
+- **本地 JVM 测试台**（ecj 编译 + android.util.Base64/org.json stub，
+  跑真实 provider 源码）：修复前逐字节复现设备报错；修复后
+  **SELFTEST PASS + CBOR 186 字节布局断言 PASS**。以后 provider 改动
+  都先过这套本地回归再上链（测试台在 /tmp，stub 持久化到 scripts/ 待
+  办）。
+- **UI 适配器轮盘第三条证据**："Passkey engine" 行裸卡——适配器给
+  稳定子行发卡，但对**异步重建分类的“首个子行”**不发卡（#223 的
+  Passkeys 半卡、#224 的 engine 裸行同源；密码列表同步重建所以两次都
+  稳）。245：engine 行改为 passkeys 分类的**静态 XML 首子行**（只改
+  summary 不重建）；vault 重载只移除/重加 `aegis_pk_dyn_*` 键的行；
+  attachAddPasskeyRow 先摘旧实例再挂（分类不再整清，防重复）。
+- 243 在设备上的生效证据：Add password 已卡片化 ✓。
+- **提醒用户**：#224 截图里 aegis-id.pages.dev 的密码不见了（#223 截
+  图有 2 条，#224 只剩 aegis-search 1 条）——243/244/245 均未碰存储代
+  码；请用户确认是否手动删过，若没删过则记 #227 排查方向（store 读回
+  而非数据丢失）。
+- preflight **168/168** + GATE 23 + sanity + lint + JVM 回归绿。
+  **APK #225 + Linux #86 @ 5991c05**。wave 3（AuthenticatorImpl 路由
+  + 确认 UI = 门户按钮端到端）仍是下一里程碑。
 **UPDATE ~Dec-15 ~x+2:xxZ — #223/#84 绿（242 在用户手上）→ 新截图三诉求 → 243+244 @ b780083，APK #224 + Linux #85：**
 - **截图取证**：密码回来了 2 条（用户已重存）；"Add password" 裸行 +
   "Passkeys" 标题半卡。根因：**240 的 setLayoutResource(aegis_pw_row)
