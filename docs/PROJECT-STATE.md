@@ -105,6 +105,27 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-19 ~19:5xZ — #227 javac 定案 → 247 修复 @ 609f499，APK #228 + Linux #89：**
+- **#227 失败**（ninja 22 分钟处，javac 1 error）：ChromeTabbedActivity:1712
+  "cannot find symbol: class AegisWebAuthnBridge" = **246 建了源文件但没登记
+  chrome_java_sources.gni**——Chromium 的 java 目标是显式源清单，每个新 .java
+  都要一行（236 给 provider 登记时同型教训）。Linux #88 同提交绿 = 补丁可应用、
+  桌面无恙。
+- **连带抓雷**：对照 156 基座审计桥内全部 API，发现 246 用了 `tab.isDestroyed()`
+  ——**Tab 在 156 没有这个方法**（只有 WebContents 有；221 的 dock 教训）。
+  四处调用点紧跟其后本就有 WebContents 守卫，直接摘除。若不修，#228 注册成功
+  后会在此再炸一轮。
+- 247 = 双内容 fix-forward：gni 一行登记（AegisPwVault 行后）+ 桥内 4 处
+  isDestroyed 摘除。本地全绿：preflight **170/170** + GATE 24 + sanity + lint。
+  生成器顺带修了幂等（链树残留登记行时 base 剥到 pre-247 再 diff——与
+  246 的 CTA 同坑，两个生成器都已是"可重跑"的）。
+- 仓库本机副本被沙箱回收回过旧快照（4cafe3b，Windows-fix 时代）——已
+  reset 到 origin/main 0342352 再续作；教训：**每轮动仓库前先 git log 核对
+  HEAD**。
+- **APK #228 + Linux #89 @ 609f499**。桥内 API 已逐一对基座核过
+  （evaluateJavaScript/JavaScriptCallback/WebContents.isDestroyed/
+  getActivityTab/GURL.getSpec/vault.put 签名）；下一炸点应为 0——若 #228
+  再报编译错，说明还有 API 形状差，按同法对照 cache 修。
 **UPDATE Dec-19 ~15:0xZ — #225 视频证据定案根因 → 246 wave-3a polyfill 桥 @ 1b395eb，APK #227 + Linux #88：**
 - 视频定案：门户 "Add passkey" 按下后**无弹窗无报错**——根因不是引擎（#225 引擎行已绿）而是
   **路由缺失**：站点调 navigator.credentials → Chromium mojo Authenticator → Android 侧要
