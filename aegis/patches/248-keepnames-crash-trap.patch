@@ -7,10 +7,10 @@
 # failed in every build ever shipped; the trap only armed at
 # ChromeApplicationImpl.onCreate, and any crash before that (Application
 # ctor, ContentProviders) died unlogged. keepnames lets the reflection
-# resolve; from r229 on every crash from the earliest app code logs.
+# resolve; from r230 on every crash from the earliest app code logs.
 --- a/chrome/android/proguard/main.flags
 +++ b/chrome/android/proguard/main.flags
-@@ -17,6 +17,19 @@
+@@ -17,6 +17,22 @@
    public <init>();
  }
  
@@ -24,7 +24,10 @@
 +-keepnames class org.chromium.chrome.browser.aegis.AegisCrashTrap {
 +  public static void install(android.content.Context);
 +}
-+-keepnames class org.chromium.chrome.browser.aegis.AegisCrashTrap$* { *; }
++# No AegisCrashTrap$* family rule (r229 failed on it, warnings-as-errors):
++# the $0 synthetic seen in mappings is R8-generated (lambda desugaring),
++# invisible to rule matching. The reflection only needs the class +
++# install(Context) names; the direct onCreate call keeps the rest.
 +
 +
  # To fix crbug.com/40654856. This is because AppBarLayout$ScrollingViewBehavior
