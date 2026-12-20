@@ -105,6 +105,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-20 ~10:5xZ — 用户确认崩的是 r228；mapping 定案 → 248 keepnames @ 1ef44a0，APK #229 派发：**
+- 下载两轮 r8-mapping 对照（artifact 17302957018 / 17355881943）：**AegisCrashTrap
+  在 r225 和 r228 都被 R8 改名（-> xk）**——R8 看不见 Class.forName 的名字字符串，
+  patch 111 的 attachBaseContext 反射武装 **从建 trap 起就没成功过**（catch Throwable
+  静默），trap 实际只靠 ChromeApplicationImpl.onCreate 直调武装。**onCreate 之前的
+  窗口（Application ctor + ContentProviders + 早期 init）崩了从不出 log**——111 的
+  "native 崩不出 log"铁律实为"pre-onCreate 崩不出 log"。r225/r228 一致，与用户症状
+  （崩循环 + 无 crashlog）吻合，是唯一未被排除的无 log 通路。
+- 排除项再+2：R8 类合并两版均为 **0**（merge 检测脚本）；AegisPasswordsSettings
+  （patch 130 反射点）因 XML 引用两版都保留原名 ✓。
+- **248**：chrome/android/proguard/main.flags（chrome_public_apk_tmpl.gni 消费）
+  加 `-keepnames` trap 类 + install(Context) + 内部类族——attachBaseContext 从
+  r229 起在每个进程武装成功，**任何最早 app 代码的崩溃都会出 aegis-crash-*.txt**。
+  生成器 base 用缓存 pristine 156 原件（链树只铺补丁触及文件，main.flags 尚未被
+  触及——现在 248 触及了）。preflight **171/171** + GATE 24 + sanity + lint 绿。
+- **APK #229 @ 1ef44a0** 派发。用户端阶梯：① 30 秒再查 Downloads（aegis-crash-*）
+  ② 干净重装 r229（先卸载=清数据，警告：vault/passkey 数据会清空）③ 若仍崩——
+  这次必出 log，发我；r229 与 r225 行为等价（246/247 仍在但启动路径已证无害）。
 **UPDATE Dec-20 ~10:1xZ — "v227" 装机崩循环且无 crashlog：APK 逐字节对比定性（r225 vs r228）：**
 - 先对齐事实：**r227 不存在 APK**（该运行编译失败无产物），r228 release 资产 0 下载、
   r225 2dl——用户所称 "227" = r228（或对轮次的误称），需用户确认装机版本
