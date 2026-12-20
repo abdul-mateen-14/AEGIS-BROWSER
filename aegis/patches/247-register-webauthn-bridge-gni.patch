@@ -1,0 +1,59 @@
+# 247 - fix-forward: register bridge + Tab.isDestroyed fix (2026-12-19)
+# APK #227 javac: ChromeTabbedActivity.java:1712 "cannot find symbol:
+# class AegisWebAuthnBridge". Patch 246 created the source file but
+# never added it to chrome_java_sources.gni, so the java target never
+# compiled it (same fix-forward as 236 for AegisPasskeyProvider; every
+# new .java file needs its own sources entry). One line.
+# Also: 246 called tab.isDestroyed(), but Tab does NOT expose
+# isDestroyed in 156 - only WebContents does (patch 221 lesson,
+# verified against the 156.0.8078.79 cache). The four call sites
+# already guard the WebContents right after, so the tab-level checks
+# are dropped; APK #228 would otherwise have failed on this next.
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -70,6 +70,7 @@
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java",
++  "java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
+   "java/src/org/chromium/chrome/browser/aegis/home/AegisHomeView.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java",
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -193,7 +193,10 @@
+ 
+     private static void maybeInject(@Nullable Tab tab) {
+         try {
+-            if (tab == null || tab.isDestroyed()) return;
++            // AEGIS (patch 247): Tab has no isDestroyed in 156
++            // (WebContents-only, patch 221 lesson) - the guard below
++            // on the WebContents covers the destroyed-tab case.
++            if (tab == null) return;
+             GURL url = tab.getUrl();
+             String spec = url == null ? "" : url.getSpec();
+             Uri u = Uri.parse(spec);
+@@ -205,7 +208,6 @@
+             new Handler(Looper.getMainLooper())
+                     .postDelayed(() -> {
+                         try {
+-                            if (t.isDestroyed()) return;
+                             WebContents wc = t.getWebContents();
+                             if (wc == null || wc.isDestroyed()) return;
+                             wc.evaluateJavaScript(POLYFILL_JS, null);
+@@ -229,7 +231,6 @@
+             @Override
+             public void run() {
+                 try {
+-                    if (tab.isDestroyed()) return;
+                     WebContents wc = tab.getWebContents();
+                     if (wc == null || wc.isDestroyed()) return;
+                     GURL url = tab.getUrl();
+@@ -511,7 +512,6 @@
+         if (handler == null) return;
+         handler.post(() -> {
+             try {
+-                if (tab.isDestroyed()) return;
+                 WebContents wc = tab.getWebContents();
+                 if (wc == null || wc.isDestroyed()) return;
+                 wc.evaluateJavaScript("window.__aegisWebauthnFinish('"
