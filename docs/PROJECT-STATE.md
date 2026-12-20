@@ -105,6 +105,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-20 ~10:1xZ — "v227" 装机崩循环且无 crashlog：APK 逐字节对比定性（r225 vs r228）：**
+- 先对齐事实：**r227 不存在 APK**（该运行编译失败无产物），r228 release 资产 0 下载、
+  r225 2dl——用户所称 "227" = r228（或对轮次的误称），需用户确认装机版本
+  （设置→应用→Aegis 版本 / APK 文件名）。
+- 下载两包做全量对比（scripts/apk_diff_225_228.py + dex_class_diff.py）：
+  4810 条目两侧一致、0 增 0 删；**全部 8 个 .so 逐字节相同**——native/bank 污染/
+  16KB 对齐全套排除（且台账 11-12 已定设备 = Infinix Hot 60i，Android 15，
+  4KB 页）。唯一差异 = classes.dex +4.7KB / classes2.dex +7.8KB（桥 + R8 重跑，
+  +18 个合成类）；**带真实包名的类零差异**，两侧 dex 结构完整可解析——无 keep
+  回归、无类丢失。
+- 桥源码启动路径复核：install() 位于 CTA 既有 try/catch(Throwable)+breadcrumb
+  内；轮询/maybeInject/drainer/dialog/finish 全部 try/catch(Throwable)——
+  **纯 Java 启动崩溃无"无 log"通路**。
+- 按补丁 111 铁律：**无 aegis-crash-*.txt = native/pre-trap 崩** → 需要
+  LADB logcat 真栈（或让用户再查一次 Downloads）。
+- 诊断阶梯已备好（拿到 log 后按需逐层派发）：r229 = 回滚 246/247（应等价 r225，
+  作基线）→ r230 = 桥编译但不起用（隔离"dex 存在"vs"install 调用"）→ r231 =
+  全量桥。用户当前可先重装 r225 恢复使用。
 **UPDATE Dec-19 ~19:5xZ — #227 javac 定案 → 247 修复 @ 609f499，APK #228 + Linux #89：**
 - **#227 失败**（ninja 22 分钟处，javac 1 error）：ChromeTabbedActivity:1712
   "cannot find symbol: class AegisWebAuthnBridge" = **246 建了源文件但没登记
