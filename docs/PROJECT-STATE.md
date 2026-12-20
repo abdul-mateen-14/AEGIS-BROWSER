@@ -105,6 +105,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-20 ~11:5xZ — #229 失败定案 → 248 修订 @ 4db246a，APK #231 派发：**
+- #229 死因（日志 156177371591）：R8 `Proguard configuration rule does not match
+  anything: -keep,allowshrinking class ...AegisCrashTrap$*` → --warnings-as-errors。
+  mapping 里的 AegisCrashTrap$0 是 R8 脱糖自生成合成类，**不在输入 jar 里**，
+  $* 族规则匹配不到任何输入类。反思射只需要类名 + install(Context)——族规则删除
+  （gen_248 已更新 + 注释说明）；类+方法规则本身匹配成功（无警告）✓。
+- **教训（R8 flags 门禁）**：preflight 只验 apply/java，**R8 规则匹配只在 CI 验**；
+  以后任何 .pro/.flags 补丁，规则必须只引用**输入类**（keepnames/keep 的目标在
+  源码里真实存在），不能依赖 R8 生成物。
+- **两个沙箱事故**（均自救，无损失）：① 本地 aegis-repo 被回收回滚到 4cafe3b
+  （Windows lane 时代，patches 只剩 55 个）→ fetch+reset origin/main（f8c55b6）
+  恢复 171 个 + 覆盖修好的 248；② git push 裸 origin 认证失效（凭据随回收丢）→
+  token URL 推送。因 dispatch 先于 push 成功，#230（f8c55b6，坏 248）已 dispatch
+  → **取消**（202），重派。
+- **APK #231 @ 4db246a 排队中**（修订版 248）。#229 失败与用户设备/崩溃无关，
+  纯构建问题；用户端阶梯不变：出包后卸载重装 → 崩则必有 aegis-crash-*.txt。
 **UPDATE Dec-20 ~10:5xZ — 用户确认崩的是 r228；mapping 定案 → 248 keepnames @ 1ef44a0，APK #229 派发：**
 - 下载两轮 r8-mapping 对照（artifact 17302957018 / 17355881943）：**AegisCrashTrap
   在 r225 和 r228 都被 R8 改名（-> xk）**——R8 看不见 Class.forName 的名字字符串，
