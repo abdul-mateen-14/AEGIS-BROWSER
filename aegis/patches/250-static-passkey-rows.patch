@@ -1,0 +1,122 @@
+# 250 - fix: static passkey rows (Passwords & passkeys carding) (2026-12-21)
+# r232 screenshot: the "No passkey entries" empty state rendered bare
+# (no card) and the "Backup & sync" category title was bound into a
+# narrow card chip overlapping the card above. reloadPasskeys rebuilt
+# the empty row and re-attached the add-passkey row on EVERY async vault
+# callback; Chromium's settings adapter computes card backgrounds from
+# row positions, so rebuilt rows rebind with stale positions (patch 245
+# lesson, APK #224: rebuilt FIRST child loses its card). Fix: freeze the
+# composition - empty-state + add-passkey rows are static XML children
+# of the Passkeys category now (engine, empty, add-passkey); reloads
+# only update texts/visibility; attachAddPasskeyRow is gone (the
+# onCreatePreferences click binding already covers PREF_ADD_PASSKEY).
+# Entry rows stay dynamic for N>0, appended after the static block.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -86,6 +86,8 @@
+     // (APK #224 screenshot), so this row is declared in XML and only
+     // its summary is updated on reload.
+     private static final String PREF_ENGINE = "aegis_pw_engine";
++    // AEGIS (patch 250): static empty-state row - see reloadPasskeys.
++    private static final String PREF_EMPTY = "aegis_pw_empty";
+     /** Key prefix of rows a passkey reload may remove. */
+     private static final String PREF_PK_DYN = "aegis_pk_dyn_";
+     private static final String PREF_ADD_PASSKEY = "aegis_pw_addpasskey";
+@@ -136,7 +138,8 @@
+         // surface (a bare password row between carded ones, sync/export
+         // below the passkey cards). Patch 245 adds the static engine row.
+         for (String key : new String[] {PREF_ADD, PREF_ADD_PASSKEY, PREF_SYNC,
+-                PREF_EXPORT, PREF_IMPORT, PREF_NOTE, PREF_ENGINE}) {
++                PREF_EXPORT, PREF_IMPORT, PREF_NOTE, PREF_ENGINE,
++                PREF_EMPTY}) {
+             Preference preference = findPreference(key);
+             if (preference != null) {
+                 preference.setLayoutResource(R.layout.aegis_pw_row);
+@@ -373,16 +376,28 @@
+                                         ? "WebAuthn core failed: " + webTest
+                                         : "self-test failed: " + selfTest);
+             }
++            // AEGIS (patch 250): the empty-state row is static XML -
++            // dynamic re-creation after every async vault callback
++            // mis-cards the adapter (r232 screenshot: the bare
++            // "No passkey entries" row, and the "Backup & sync" title
++            // bound into a narrow card chip). The row composition is
++            // frozen; reloads only update texts and visibility.
++            Preference emptyRow = findPreference(PREF_EMPTY);
+             if (error != null || passkeys.isEmpty()) {
+-                addRow(list,
+-                        error != null ? "Vault unavailable"
+-                                : "No passkey entries",
+-                        error != null ? error
+-                                : "Imported passkey backups appear here",
+-                        PREF_PK_DYN + "empty");
+-                attachAddPasskeyRow(list);
++                if (emptyRow != null) {
++                    if (error != null) {
++                        emptyRow.setTitle("Vault unavailable");
++                        emptyRow.setSummary(error);
++                    } else {
++                        emptyRow.setTitle("No passkey entries");
++                        emptyRow.setSummary(
++                                "Imported passkey backups appear here");
++                    }
++                    emptyRow.setVisible(true);
++                }
+                 return;
+             }
++            if (emptyRow != null) emptyRow.setVisible(false);
+             Context context = getContext() != null
+                     ? getContext() : requireContext();
+             for (AegisPwVault.Entry entry : passkeys) {
+@@ -394,27 +409,9 @@
+                     return true;
+                 });
+             }
+-            attachAddPasskeyRow(list);
+         });
+     }
+ 
+-    /**
+-     * AEGIS (patch 243): "Add passkey entry" inside the passkeys
+-     * category - same adapter-carding rationale as
+-     * attachAddPasswordRow, re-created after every vault reload.
+-     */
+-    private void attachAddPasskeyRow(PreferenceCategory list) {
+-        // AEGIS (patch 245): reloads no longer wipe the category, so
+-        // drop the previous instance before re-attaching.
+-        Preference previous = findPreference(PREF_ADD_PASSKEY);
+-        if (previous != null) list.removePreference(previous);
+-        Preference row = addRow(list, "Add passkey entry",
+-                "Import or back up a credential - entry fills come from"
+-                        + " the device authenticator",
+-                PREF_ADD_PASSKEY);
+-        row.setOnPreferenceClickListener(this);
+-    }
+-
+     private @Nullable PreferenceCategory findCategory(String key) {
+         Preference raw = findPreference(key);
+         return raw instanceof PreferenceCategory ? (PreferenceCategory) raw : null;
+--- a/chrome/android/java/res/xml/aegis_passwords_preferences.xml
++++ b/chrome/android/java/res/xml/aegis_passwords_preferences.xml
+@@ -29,6 +29,21 @@
+             android:key="aegis_pw_engine"
+             android:title="Passkey engine"
+             android:summary="Checking passkey engine..." />
++        <!-- patch 250: static empty-state and add-passkey rows. The
++             old dynamic re-creation after every async vault callback
++             mis-carded the adapter (r232 screenshot: bare "No passkey
++             entries" row, "Backup &amp; sync" title bound into a card
++             chip). The composition never changes now; reloads only
++             update texts and visibility (see reloadPasskeys). -->
++        <Preference
++            android:key="aegis_pw_empty"
++            android:selectable="false"
++            android:title="No passkey entries"
++            android:summary="Imported passkey backups appear here" />
++        <Preference
++            android:key="aegis_pw_addpasskey"
++            android:title="Add passkey entry"
++            android:summary="Import or back up a credential - entry fills come from the device authenticator" />
+     </PreferenceCategory>
+     <PreferenceCategory
+         android:key="aegis_pw_backup"
