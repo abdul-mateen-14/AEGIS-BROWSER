@@ -105,6 +105,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-21 ~11:5xZ — r231 同样静崩但 keepnames 已证生效 → 静态分析穷尽，对照实验 249 @ 16b86f3，APK #232 派发：**
+- r231 mapping：**AegisCrashTrap 名字已保留**（-> AegisCrashTrap，$0 合成类仍改名属正常）——
+  反射武装成功，trap 覆盖 attachBaseContext 起的全部 Java 窗口。**仍无 log = 崩溃非 Java 层**
+  （art/JNI 边界 abort、C++ CHECK，或根本不是崩溃而是系统杀）。
+- 246/247 全文逐行审计：启动路径每条语句都在 try/catch(Throwable) 内（CTA 挂载在既有
+  catch 内、maybeInject/drain/handleDrained/handleGet/confirm/finish 全包 Throwable、
+  JNI 上调体不可能抛）；线程模型正确（页面操作全在 main looper）。**delta 中不存在
+  可静默崩溃的 Java 机制**。
+- natives 一致性由构造保证：248 只改 proguard 配置 → R8 只产 dex，.so/manifest/资源
+  打包输入不变；r228↔r225 natives 已证一致 → r231↔r225 一致（r225/r228 APK 产物已被
+  GitHub 删除 404，无法再直接验证，记录推论依据）。
+- **249 = 对照实验**：精确回滚 246+247（桥文件删除 + CTA 挂载移除 + gni 行移除），
+  248 keepnames 保留。preflight **172/172**（246→247→248→249 整环验证）+ gate 23 +
+  sanity + lint 绿。**APK #232 @ 16b86f3**。
+- 判读：r232 好用 → 桥 implicated，wave-3a 封存直到拿到真机 logcat（LADB）证据再设计；
+  r232 仍崩 → 代码排除，转向设备/数据问题（先卸载再装 = 干净重装）。
+- 沙箱再次回滚 patches 目录（剩 126）→ fetch+reset 恢复，同前次事故；恢复后先重跑
+  preflight 再生成（gen 依赖链树）。
 **UPDATE Dec-20 ~11:5xZ — #229 失败定案 → 248 修订 @ 4db246a，APK #231 派发：**
 - #229 死因（日志 156177371591）：R8 `Proguard configuration rule does not match
   anything: -keep,allowshrinking class ...AegisCrashTrap$*` → --warnings-as-errors。
