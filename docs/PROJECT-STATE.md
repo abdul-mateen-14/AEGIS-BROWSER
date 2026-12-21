@@ -105,6 +105,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-21 ~13:0xZ — 对照实验判决：r232 好用 → 桥 100% 是崩溃源；UI 修复 250 @ ef05ac3，APK #233 派发：**
+- 用户装 r232 **不再崩**（只报 UI 差 + passkey 不工作）→ **249 对照实验成功**：
+  wave-3a 桥（246+247）就是 r228/r231 静默崩溃的源头。passkey 在 r232 不工作 =
+  预期（桥被刻意回滚）；引擎/vault/settings 完好（截图自检行 OK）。
+- 截图 UI 定案（Passwords & passkeys 页，AegisPasswordsSettings + XML）：
+  ① "No passkey entries" 空态裸行无卡面；② "Backup & sync" 区块标题被适配器
+  误绑成窄卡片芯片压在上方卡片上。根因：reloadPasskeys 在每次异步 vault 回调里
+  **重建行组合**（addRow 空态行 + attachAddPasskeyRow 移除重挂）→ Chromium 设置
+  适配器按行位置算卡片背景，重建行以陈旧位置重绑（patch 245 已记录同一教训：
+  重建首子行掉卡，APK #224）。
+- **250 = 冻结组合**：空态行 + add-passkey 行静态化进 XML（engine, empty,
+  add-passkey 顺序）；reload 只改标题/摘要/可见性；attachAddPasskeyRow 删除
+  （onCreatePreferences 的点击绑定已覆盖）；N>0 的凭据行仍动态追加。preflight
+  **173/173** + gate 23 + sanity + lint 绿。**APK #233 @ ef05ac3**。
+- 顶部首卡"截断"= 普通滚动状态，非 bug，不动。
+- passkey 站点路由恢复计划（wave-3a 重设计）：先拿真机 logcat（LADB，无线调试
+  配对，过滤 org.chromium.aegis 进程 + AndroidRuntime/SIGSEGV/CRASH），确认
+  native 死点再重写桥；未经证据不重发。用户端操作步骤已写入回复。
 **UPDATE Dec-21 ~11:5xZ — r231 同样静崩但 keepnames 已证生效 → 静态分析穷尽，对照实验 249 @ 16b86f3，APK #232 派发：**
 - r231 mapping：**AegisCrashTrap 名字已保留**（-> AegisCrashTrap，$0 合成类仍改名属正常）——
   反射武装成功，trap 覆盖 attachBaseContext 起的全部 Java 窗口。**仍无 log = 崩溃非 Java 层**
