@@ -1,0 +1,181 @@
+# 251 - feat: native-dump harvester in AegisCrashTrap (2026-12-21)
+# The r228/r231 silent crash-loop produced no aegis-crash-*.txt even
+# with the trap armed at attachBaseContext (r231 mapping proved
+# keepnames worked) -> the death is native-side, which never reaches a
+# Java UncaughtExceptionHandler. The build ships chromium crashpad
+# (libcrashpad_handler_trampoline.so) and crashpad writes minidumps to
+# the app-private crash DB - invisible without adb. This patch extends
+# the trap: 15s after install a daemon thread scans the crash-DB roots
+# under dataDir (app_crashpad, Crashpad, filesDir/Crashpad; depth<=4)
+# and publishes unseen minidumps to MediaStore Downloads as
+# aegis-native-<millis>-<name>.dmp plus a .txt manifest - the same
+# no-permission channel the Java trap uses. Idempotent (aegis-harvested
+# marker), capped 10/run, and it recovers dumps left by earlier builds
+# (r228/r231 crash era) when the data dir survived.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -61,6 +61,27 @@
+         Log.i(TAG, "installed (Aegis crash trap armed)");
+         // Patch 240: the patch-213 trail (breadcrumbs + Downloads
+         // publishes) is gone - the build-189 crash it chased is solved.
++        // AEGIS (patch 251): native-dump harvester. Chromium's crashpad
++        // writes SIGSEGV/SIGABRT minidumps into the app-private crash
++        // DB - invisible to the user, and exactly the layer the
++        // r228/r231 silent crash-loop died in. Publish every dump not
++        // seen yet to MediaStore Downloads on a delayed background
++        // thread, so a native death becomes deliverable without adb.
++        // Also recovers dumps left behind by earlier builds.
++        try {
++            Thread harvester = new Thread(() -> {
++                try {
++                    Thread.sleep(15000);
++                    harvestNativeDumps(app);
++                } catch (Throwable t) {
++                    Log.e(TAG, "harvest failed", t);
++                }
++            });
++            harvester.setDaemon(true);
++            harvester.start();
++        } catch (Throwable t) {
++            Log.e(TAG, "harvest start failed", t);
++        }
+     }
+ 
+     private static void report(Context app, Thread thread, Throwable t) {
+@@ -225,6 +246,136 @@
+                 } catch (Exception ignored) {
+                 }
+             }
++        }
++    }
++
++    // -------- patch 251: native-dump harvest --------
++
++    /** Publishes crashpad minidumps (SIGSEGV/SIGABRT evidence the Java
++     *  trap cannot see) to MediaStore Downloads. Idempotent via the
++     *  aegis-harvested marker file; capped at 10 new files per run so
++     *  a bloated DB cannot flood the user's Downloads. */
++    private static void harvestNativeDumps(Context app) {
++        File dataDir = new File(app.getApplicationInfo().dataDir);
++        java.util.List<File> roots = new java.util.ArrayList<>();
++        roots.add(new File(dataDir, "app_crashpad"));
++        roots.add(new File(dataDir, "Crashpad"));
++        roots.add(new File(app.getFilesDir(), "Crashpad"));
++        java.util.List<File> dumps = new java.util.ArrayList<>();
++        for (File root : roots) {
++            collectDumps(root, 0, dumps);
++        }
++        java.util.Set<String> seen = new java.util.HashSet<>();
++        File marker = new File(app.getFilesDir(), "aegis-harvested.txt");
++        try {
++            if (marker.exists()) {
++                for (String line : new String(
++                        java.nio.file.Files.readAllBytes(marker.toPath()),
++                        "UTF-8").split("\n")) {
++                    seen.add(line);
++                }
++            }
++        } catch (Throwable t) {
++            Log.e(TAG, "harvest marker read failed", t);
++        }
++        StringBuilder fresh = new StringBuilder();
++        int published = 0;
++        for (File dump : dumps) {
++            String id = dump.getName() + ":" + dump.length();
++            if (seen.contains(id) || published >= 10) continue;
++            if (publishDump(app, dump)) {
++                published++;
++                fresh.append(id).append('\n');
++            }
++        }
++        if (fresh.length() > 0) {
++            FileOutputStream fos = null;
++            try {
++                fos = new FileOutputStream(marker, marker.exists());
++                fos.write(fresh.toString().getBytes("UTF-8"));
++                fos.flush();
++            } catch (Throwable t) {
++                Log.e(TAG, "harvest marker write failed", t);
++            } finally {
++                if (fos != null) {
++                    try {
++                        fos.close();
++                    } catch (Exception ignored) {
++                    }
++                }
++            }
++        }
++        Log.i(TAG, "harvest: " + published + " new dump(s) of "
++                + dumps.size() + " found");
++    }
++
++    /** Depth-limited recursive scan for minidump files. */
++    private static void collectDumps(
++            File dir, int depth, java.util.List<File> out) {
++        if (dir == null || !dir.isDirectory() || depth > 4) return;
++        File[] children = dir.listFiles();
++        if (children == null) return;
++        for (File child : children) {
++            String name = child.getName();
++            if (child.isFile() && (name.endsWith(".dmp")
++                    || name.endsWith(".dmp.gz")
++                    || name.endsWith(".dmp?"))) {
++                out.add(child);
++            } else if (child.isDirectory() && depth < 4) {
++                collectDumps(child, depth + 1, out);
++            }
++        }
++    }
++
++    /** Copies one minidump to Downloads plus a text manifest. */
++    private static boolean publishDump(Context app, File dump) {
++        try {
++            byte[] blob = java.nio.file.Files.readAllBytes(dump.toPath());
++            String stamp = String.valueOf(System.currentTimeMillis());
++            writeToDownloadsBinary(app, blob,
++                    "aegis-native-" + stamp + "-" + dump.getName());
++            writeToDownloads(app,
++                    "AEGIS NATIVE CRASH DUMP\nsource: "
++                            + dump.getAbsolutePath() + "\nbytes: "
++                            + blob.length + "\nmtime: "
++                            + new Date(dump.lastModified()) + "\n"
++                            + "Binary minidump from chromium crashpad - "
++                            + "send it to the Aegis build channel.\n",
++                    "aegis-native-" + stamp + ".txt");
++            return true;
++        } catch (Throwable t) {
++            Log.e(TAG, "dump publish failed: " + dump.getName(), t);
++            return false;
++        }
++    }
++
++    /** Binary variant of writeToDownloads (octet-stream). */
++    private static void writeToDownloadsBinary(
++            Context app, byte[] blob, String name) {
++        OutputStream os = null;
++        try {
++            ContentValues cv = new ContentValues();
++            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
++            cv.put(MediaStore.Downloads.MIME_TYPE,
++                    "application/octet-stream");
++            Uri uri =
++                    app.getContentResolver().insert(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++            if (uri == null) {
++                return;
++            }
++            os = app.getContentResolver().openOutputStream(uri);
++            os.write(blob);
++            os.flush();
++        } catch (Throwable t) {
++            Log.e(TAG, "downloads binary write failed", t);
++        } finally {
++            if (os != null) {
++                try {
++                    os.close();
++                } catch (Exception ignored) {
++                }
++            }
+         }
+     }
+ }
