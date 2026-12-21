@@ -105,6 +105,29 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-21 ~15:0xZ — UI 修复验证生效；视频定案范围；251+252 @ 38bf803，APK #234 派发：**
+- 用户装 #233 后截图：**250 的卡片修复生效**（空态行有卡面、Backup & sync 正常标题）。
+- 视频（r233）：① InfinityFree 登录页 "Log in with a Passkey" 无反应 —— **wave-3a 从不覆盖
+  非生态站点，属 wave-3b（真实 C++ AuthenticatorImpl 路由）范围**；② aegis-id 门户已登录
+  （"1 registered" 的 passkey 是其他浏览器注册的，vault 显示 0 属一致），点 "Add passkey"
+  无反应 = 桥回滚后的预期症状。
+- 沙箱第三次回滚仓库（54 补丁）→ fetch+reset 恢复，事故台账同前。
+- **251 = native dump 收割器**：trap 安装后 15s 后台线程扫 dataDir 下 crash-DB 根
+  （app_crashpad/Crashpad/filesDir/Crashpad，深度≤4），未见过 minidump 抄送到
+  MediaStore Downloads（aegis-native-<millis>-<name>.dmp + txt manifest）。幂等
+  （aegis-harvested 标记），≤10/次，**能捞回 r228/r231 崩溃时代的历史 dump**（若用户
+  装 r232 前未卸载）。gitiles 对 crash 组件 404，路径用穷举扫描兜底。
+- **252 = wave-3a v2 对照实验升级**：桥按 246+247 原样恢复（p249 保存的 post-247 树）+
+  三处增量：install() 全守卫 + **直注当前 tab**（补 246 会话中途武装的注入缺口）、新增
+  shutdown()、v2 javadoc。设置页 "Experimental passkey support" 开关（aegis_pw_webauthn）
+  **live 武装/解除**；**setPersistent(false) 是安全铰链**——ChromeSwitchPreference 默认
+  自动持久化，持久化的 ON 会复活死循环；会话级 = 每次启动必 OFF。CTA.onCreate 保持回滚
+  （249 维持）；gni 注册回归（247 教训）。配合 251：再死一次 → 下次启动 Downloads 出
+  aegis-native-*.dmp → 真 evidence 后再修机制。
+- preflight **175/175** + gate 24 + sanity + lint 绿。**APK #234 @ 38bf803**。
+- 用户操作路径：装 #234 → 设置里开实验开关 → 门户点 Add passkey（应弹确认框/注册成功）；
+  若浏览器死：重启即自动回到关闭态 + Downloads 收 dmp → 发回。InfinityFree 仍 dead
+  （wave-3b 未开工，如实告知）。
 **UPDATE Dec-21 ~13:0xZ — 对照实验判决：r232 好用 → 桥 100% 是崩溃源；UI 修复 250 @ ef05ac3，APK #233 派发：**
 - 用户装 r232 **不再崩**（只报 UI 差 + passkey 不工作）→ **249 对照实验成功**：
   wave-3a 桥（246+247）就是 r228/r231 静默崩溃的源头。passkey 在 r232 不工作 =
