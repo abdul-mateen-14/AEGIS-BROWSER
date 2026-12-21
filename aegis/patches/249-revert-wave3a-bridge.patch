@@ -1,0 +1,582 @@
+# 249 - CONTROL EXPERIMENT: revert wave-3a bridge (246+247) (2026-12-21)
+# r228 AND r231 crash-loop on the user device with NO aegis-crash-*.txt.
+# r231 had keepnames verified (mapping: trap name kept) so the trap arms
+# at attachBaseContext - any Java crash from Application clinit onward
+# would log. The 246/247 bridge Java is fully guarded (every path in
+# try/catch(Throwable), audited line-by-line) - no silent Java mechanism.
+# Static analysis exhausted; ship the pure control: this patch reverts
+# 246+247 exactly (bridge file deleted, CTA install call removed, gni
+# registration removed). 248's trap keepnames STAYS. r232 == r225
+# semantics + armed-early trap.
+# - r232 fine on device  -> bridge implicated; redesign only with
+#   on-device logcat (LADB) evidence; wave-3a stays dead until then.
+# - r232 also crash-loops -> code exonerated; device/data/install issue;
+#   next step is a clean reinstall (uninstall first).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ /dev/null
+@@ -1,538 +0,0 @@
+-// Copyright 2026 The Aegis Browser Authors
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-package org.chromium.chrome.browser.aegis;
+-
+-import android.app.AlertDialog;
+-import android.net.Uri;
+-import android.os.Handler;
+-import android.os.Looper;
+-import android.util.Base64;
+-
+-import org.chromium.build.annotations.NullMarked;
+-import org.chromium.build.annotations.Nullable;
+-import org.chromium.chrome.browser.ChromeTabbedActivity;
+-import org.chromium.chrome.browser.tab.Tab;
+-import org.chromium.chrome.browser.tab.TabObserver;
+-import org.chromium.content_public.browser.JavaScriptCallback;
+-import org.chromium.content_public.browser.WebContents;
+-import org.chromium.url.GURL;
+-
+-import org.json.JSONArray;
+-import org.json.JSONObject;
+-
+-import java.util.ArrayList;
+-import java.util.HashSet;
+-import java.util.List;
+-import java.util.Set;
+-import java.util.concurrent.ExecutorService;
+-import java.util.concurrent.Executors;
+-
+-/**
+- * AEGIS (patch 246): wave-3a WebAuthn routing for the Aegis ecosystem.
+- *
+- * Chromium's navigator.credentials needs the mojo Authenticator stack,
+- * which on Android routes to Google Play Services Fido2 - absent in
+- * Aegis by design, so every site request died silently (APK #225
+- * video: the portal's "Add passkey" button did nothing). This bridge
+- * injects a navigator.credentials polyfill into the Aegis ecosystem
+- * origins (the ID portal, Aegis search), drains page requests over
+- * executeJavaScript, confirms each with a native dialog, serves the
+- * crypto from AegisPasskeyProvider (wave-2a, self-tested on-device)
+- * and persists credentials in AegisPwVault.
+- *
+- * Wave-3b: real AuthenticatorImpl routing for ALL sites supersedes
+- * this polyfill; the provider stays the crypto core either way.
+- *
+- * Threading: page-facing work on the main looper (executeJavaScript,
+- * dialogs); crypto and vault IO on a single background executor, the
+- * same pattern AegisIdManager uses. Injection follows the patch-220
+- * safety rules: once per URL, detached looper turn, destruction
+- * guards, everything wrapped for AegisCrashTrap.
+- */
+-@NullMarked
+-public final class AegisWebAuthnBridge {
+-    /** Hosts the polyfill is injected on. Wave-3b widens this to all
+-     *  sites via the C++ route. */
+-    private static final String[] ECOSYSTEM_HOSTS = {
+-        "aegis-id.pages.dev", "aegis-search.aegis-search.workers.dev"};
+-
+-    private static final long INJECT_DELAY_MS = 500;
+-    private static final long DRAIN_INTERVAL_MS = 350;
+-    static final String POLYFILL_JS = """
+-(function(){
+-  if (window.__aegisWauthn) { return; }
+-  window.__aegisWauthn = 1;
+-  window.__aegisWQ = [];
+-  window.__aegisPending = {};
+-  function d64u(s){ s = String(s).replace(/-/g,'+').replace(/_/g,'/');
+-    while (s.length % 4) s += '=';
+-    var b = atob(s), u = new Uint8Array(b.length);
+-    for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+-    return u.buffer; }
+-  function b64u(v){ var u = (v instanceof Uint8Array) ? v
+-      : new Uint8Array(v); var s = '';
+-    for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+-    return btoa(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''); }
+-  function norm(o){
+-    if (o === null || o === undefined) return o;
+-    if (o instanceof ArrayBuffer) return b64u(o);
+-    if (o instanceof Uint8Array) return b64u(o);
+-    if (typeof o !== 'object') return o;
+-    if (Array.isArray(o)) return o.map(norm);
+-    var out = {}; for (var k in o) out[k] = norm(o[k]); return out; }
+-  function build(p){ var r = p.response || {};
+-    var out = { id: p.id, rawId: d64u(p.id), type: 'public-key',
+-      response: { clientDataJSON: d64u(r.clientDataJSON) } };
+-    if (r.attestationObject)
+-      out.response.attestationObject = d64u(r.attestationObject);
+-    if (r.authenticatorData)
+-      out.response.authenticatorData = d64u(r.authenticatorData);
+-    if (r.signature) out.response.signature = d64u(r.signature);
+-    if (r.userHandle) out.response.userHandle = d64u(r.userHandle);
+-    return out; }
+-  function call(kind, opts){ return new Promise(function(resolve, reject){
+-      var id = 'r' + (window.__aegisSeq = (window.__aegisSeq || 0) + 1);
+-      window.__aegisPending[id] = { resolve: resolve, reject: reject };
+-      window.__aegisWQ.push({ reqId: id, kind: kind,
+-        opts: JSON.stringify(norm(opts)) }); }); }
+-  var cred = { create: function(o){ return call('create', o); },
+-               get: function(o){ return call('get', o); } };
+-  try { Object.defineProperty(navigator, 'credentials',
+-        { value: cred, configurable: true }); }
+-  catch (e) { try { navigator.credentials = cred; } catch (e2) {} }
+-  try { if (window.PublicKeyCredential) {
+-      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
+-        function(){ return Promise.resolve(true); };
+-      PublicKeyCredential.isConditionalMediationAvailable =
+-        function(){ return Promise.resolve(true); }; } } catch (e) {}
+-  window.__aegisWebauthnFinish = function(reqId, ok, payload){
+-    var p = window.__aegisPending[reqId]; if (!p) return;
+-    delete window.__aegisPending[reqId];
+-    if (!ok) { p.reject(new DOMException(
+-        new TextDecoder().decode(new Uint8Array(d64u(payload))),
+-        'NotAllowedError')); return; }
+-    try { p.resolve(build(JSON.parse(
+-        new TextDecoder().decode(new Uint8Array(d64u(payload)))))); }
+-    catch (e) { p.reject(e); } };
+-  try { window.dispatchEvent(new CustomEvent('aegis-passkey-ready')); }
+-  catch (e) {}
+-})();
+-""";
+-
+-    static final String DRAIN_JS = """
+-(function(){ try { var q = window.__aegisWQ || [];
+-  window.__aegisWQ = []; return JSON.stringify(q); }
+-  catch (e) { return '[]'; } })()
+-""";
+-
+-    private static @Nullable ChromeTabbedActivity sActivity;
+-    private static @Nullable Handler sHandler;
+-    private static @Nullable Tab sObservedTab;
+-    private static final Set<String> sInjectedUrls = new HashSet<>();
+-    private static final ExecutorService sExecutor =
+-            Executors.newSingleThreadExecutor();
+-
+-    /** Installed from ChromeTabbedActivity's Aegis block. Idempotent. */
+-    public static void install(ChromeTabbedActivity activity) {
+-        if (sActivity != null) return;
+-        sActivity = activity;
+-        sHandler = new Handler(Looper.getMainLooper());
+-        ensureTabObserver();
+-        // The dock's poll pattern: re-attach to whatever tab is current
+-        // (a newly opened tab never fires onShown on a stale observer).
+-        sHandler.postDelayed(new Runnable() {
+-            @Override
+-            public void run() {
+-                ensureTabObserver();
+-                if (sHandler != null) sHandler.postDelayed(this, 1000);
+-            }
+-        }, 1000);
+-        AegisCrashTrap.breadcrumb("webauthn: installed");
+-    }
+-
+-    /** Keeps the observer attached to the current activity tab (the
+-     *  dock's ensureTabObserver, minimised). */
+-    private static void ensureTabObserver() {
+-        ChromeTabbedActivity activity = sActivity;
+-        if (activity == null || activity.isFinishing()) return;
+-        Tab tab = activity.getActivityTab();
+-        if (tab == sObservedTab) return;
+-        if (sObservedTab != null) sObservedTab.removeObserver(sTabObserver);
+-        sObservedTab = tab;
+-        if (tab != null) tab.addObserver(sTabObserver);
+-    }
+-
+-    private static final TabObserver sTabObserver =
+-            new TabObserver() {
+-                @Override
+-                public void onShown(Tab tab, int type) {
+-                    ensureTabObserver();
+-                    maybeInject(tab);
+-                }
+-
+-                @Override
+-                public void onUrlUpdated(Tab tab) {
+-                    maybeInject(tab);
+-                }
+-
+-                @Override
+-                public void onPageLoadFinished(Tab tab, GURL url) {
+-                    maybeInject(tab);
+-                }
+-            };
+-
+-    private static boolean isEcosystemHost(String host) {
+-        for (String known : ECOSYSTEM_HOSTS) {
+-            if (host.equals(known)
+-                    || host.endsWith("." + known)) return true;
+-        }
+-        return false;
+-    }
+-
+-    private static void maybeInject(@Nullable Tab tab) {
+-        try {
+-            // AEGIS (patch 247): Tab has no isDestroyed in 156
+-            // (WebContents-only, patch 221 lesson) - the guard below
+-            // on the WebContents covers the destroyed-tab case.
+-            if (tab == null) return;
+-            GURL url = tab.getUrl();
+-            String spec = url == null ? "" : url.getSpec();
+-            Uri u = Uri.parse(spec);
+-            String host = u.getHost() == null ? "" : u.getHost();
+-            if (!isEcosystemHost(host)) return;
+-            if (!sInjectedUrls.add(spec)) return;
+-            final Tab t = tab;
+-            final String aegisHost = host;
+-            new Handler(Looper.getMainLooper())
+-                    .postDelayed(() -> {
+-                        try {
+-                            WebContents wc = t.getWebContents();
+-                            if (wc == null || wc.isDestroyed()) return;
+-                            wc.evaluateJavaScript(POLYFILL_JS, null);
+-                            startDrain(t, spec);
+-                            AegisCrashTrap.breadcrumb(
+-                                    "webauthn: injected " + aegisHost);
+-                        } catch (Throwable tr) {
+-                            AegisCrashTrap.breadcrumb(
+-                                    "webauthn inject threw: " + tr);
+-                        }
+-                    }, INJECT_DELAY_MS);
+-        } catch (Throwable t) {
+-            AegisCrashTrap.breadcrumb("webauthn maybeInject threw: " + t);
+-        }
+-    }
+-
+-    /** Drains the page's request queue every 350 ms while the same
+-     *  document is alive; stops when the tab is destroyed or navigates. */
+-    private static void startDrain(Tab tab, String spec) {
+-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+-            @Override
+-            public void run() {
+-                try {
+-                    WebContents wc = tab.getWebContents();
+-                    if (wc == null || wc.isDestroyed()) return;
+-                    GURL url = tab.getUrl();
+-                    String now = url == null ? "" : url.getSpec();
+-                    if (!now.equals(spec)) return; // navigated away
+-                    wc.evaluateJavaScript(DRAIN_JS,
+-                            (JavaScriptCallback) result -> sExecutor
+-                                    .execute(() -> handleDrained(
+-                                            tab, spec, result)));
+-                    if (sHandler != null) sHandler.postDelayed(this,
+-                            DRAIN_INTERVAL_MS);
+-                } catch (Throwable t) {
+-                    AegisCrashTrap.breadcrumb("webauthn drain threw: " + t);
+-                    if (sHandler != null) sHandler.postDelayed(this,
+-                            DRAIN_INTERVAL_MS);
+-                }
+-            }
+-        }, DRAIN_INTERVAL_MS);
+-    }
+-
+-    private static void handleDrained(
+-            Tab tab, String spec, @Nullable String result) {
+-        try {
+-            if (result == null || result.isEmpty()
+-                    || "[]".equals(result)) return;
+-            JSONArray items = new JSONArray(result);
+-            for (int i = 0; i < items.length(); i++) {
+-                JSONObject item = items.getJSONObject(i);
+-                String reqId = item.optString("reqId");
+-                String kind = item.optString("kind");
+-                if (!reqId.matches("[A-Za-z0-9]{1,32}")) continue;
+-                JSONObject opts = null;
+-                try {
+-                    opts = new JSONObject(item.optString("opts"))
+-                            .optJSONObject("publicKey");
+-                } catch (Exception e) {
+-                    opts = null;
+-                }
+-                if (opts == null) {
+-                    finish(tab, reqId, false, b64u("Invalid WebAuthn"
+-                            .getBytes()));
+-                    continue;
+-                }
+-                GURL url = tab.getUrl();
+-                String pageSpec = url == null ? "" : url.getSpec();
+-                Uri u = Uri.parse(pageSpec);
+-                String host = u.getHost() == null ? "" : u.getHost();
+-                JSONObject rp = opts.optJSONObject("rp");
+-                String rpId = host;
+-                if (rp != null && !rp.optString("id").isEmpty()) {
+-                    rpId = rp.optString("id");
+-                }
+-                String origin =
+-                        (u.getScheme() == null ? "https" : u.getScheme())
+-                        + "://" + host
+-                        + (u.getPort() > 0 ? ":" + u.getPort() : "");
+-                byte[] challenge = b64d(opts.optString("challenge"));
+-                if ("create".equals(kind)) {
+-                    handleCreate(tab, reqId, rpId, origin, opts, challenge);
+-                } else if ("get".equals(kind)) {
+-                    handleGet(tab, reqId, rpId, origin, opts, challenge);
+-                }
+-            }
+-        } catch (Throwable t) {
+-            AegisCrashTrap.breadcrumb("webauthn handleDrained threw: " + t);
+-        }
+-    }
+-
+-    private static void handleCreate(Tab tab, String reqId, String rpId,
+-            String origin, JSONObject opts, byte[] challenge) {
+-        try {
+-            JSONObject user = opts.optJSONObject("user");
+-            String username = user != null
+-                    ? user.optString("name", "") : "";
+-            String userHandle = user != null
+-                    ? user.optString("id", "") : "";
+-            confirm(tab, reqId, "Create a passkey",
+-                    "Site: " + rpId
+-                            + (username.isEmpty()
+-                                    ? "" : "\nUser: " + username)
+-                            + "\n\nThis device will hold the passkey's"
+-                            + " private key.",
+-                    () -> sExecutor.execute(() -> {
+-                        try {
+-                            JSONObject res = AegisPasskeyProvider
+-                                    .makeCredential(rpId, origin, challenge);
+-                            String vaultId =
+-                                    "pk-" + res.getString("credentialId");
+-                            new AegisPwVault(sActivity).post(
+-                                    vault -> vault.put(vaultId, origin,
+-                                            username,
+-                                            res.getString("credentialId"),
+-                                            res.getString("privateKey"),
+-                                            "userHandle:" + userHandle),
+-                                    (id, err) -> {
+-                                        if (err != null) {
+-                                            finish(tab, reqId, false,
+-                                                    b64u(err.getBytes()));
+-                                            return;
+-                                        }
+-                                        try {
+-                                            JSONObject response =
+-                                                    new JSONObject()
+-                                                    .put("clientDataJSON",
+-                                                            res.getString(
+-                                                            "clientDataJSON"))
+-                                                    .put("attestationObject",
+-                                                            res.getString(
+-                                                            "attestationObject"));
+-                                            finish(tab, reqId, true, b64u(
+-                                                    new JSONObject()
+-                                                    .put("id", res.getString(
+-                                                            "credentialId"))
+-                                                    .put("type", "public-key")
+-                                                    .put("response", response)
+-                                                    .toString().getBytes()));
+-                                        } catch (Exception e) {
+-                                            finish(tab, reqId, false,
+-                                                    b64u(String.valueOf(e)
+-                                                            .getBytes()));
+-                                        }
+-                                    });
+-                        } catch (Exception e) {
+-                            finish(tab, reqId, false,
+-                                    b64u(String.valueOf(e).getBytes()));
+-                        }
+-                    }));
+-        } catch (Throwable t) {
+-            AegisCrashTrap.breadcrumb("webauthn create threw: " + t);
+-        }
+-    }
+-
+-    private static void handleGet(Tab tab, String reqId, String rpId,
+-            String origin, JSONObject opts, byte[] challenge) {
+-        try {
+-            JSONArray allow = opts.optJSONArray("allowCredentials");
+-            List<String> allowedIds = new ArrayList<>();
+-            if (allow != null) {
+-                for (int i = 0; i < allow.length(); i++) {
+-                    allowedIds.add(
+-                            allow.getJSONObject(i).optString("id"));
+-                }
+-            }
+-            new AegisPwVault(sActivity).post(vault -> vault.list(),
+-                    (result, err) -> {
+-                        try {
+-                            if (err != null || result == null) {
+-                                finish(tab, reqId, false, b64u((err != null
+-                                        ? err : "Vault unavailable")
+-                                        .getBytes()));
+-                                return;
+-                            }
+-                            AegisPwVault.Entry picked = null;
+-                            for (AegisPwVault.Entry entry : result) {
+-                                if (entry.credentialId == null
+-                                        || entry.credentialId.isEmpty()) {
+-                                    continue;
+-                                }
+-                                boolean idMatch = allowedIds.contains(
+-                                        entry.credentialId);
+-                                boolean siteMatch;
+-                                try {
+-                                    siteMatch = rpId.equals(Uri.parse(
+-                                            entry.origin).getHost());
+-                                } catch (Exception e) {
+-                                    siteMatch = false;
+-                                }
+-                                if ((idMatch && siteMatch)
+-                                        || (allowedIds.isEmpty()
+-                                                && siteMatch)) {
+-                                    picked = entry;
+-                                    if (idMatch) break;
+-                                }
+-                            }
+-                            if (picked == null) {
+-                                finish(tab, reqId, false, b64u(
+-                                        ("No passkey for " + rpId
+-                                                + " on this device")
+-                                                .getBytes()));
+-                                return;
+-                            }
+-                            final AegisPwVault.Entry entry = picked;
+-                            byte[] key = b64d(entry.secret);
+-                            confirm(tab, reqId, "Sign in with a passkey",
+-                                    "Site: " + rpId + "\nUser: "
+-                                            + entry.username
+-                                            + "\n\nUse the passkey saved on"
+-                                            + " this device?",
+-                                    () -> sExecutor.execute(() -> {
+-                                        try {
+-                                            JSONObject res = AegisPasskeyProvider
+-                                                    .getAssertion(rpId,
+-                                                            origin, challenge,
+-                                                            entry.credentialId,
+-                                                            key);
+-                                            String userHandle = "";
+-                                            if (entry.note != null
+-                                                    && entry.note.startsWith(
+-                                                            "userHandle:")) {
+-                                                userHandle =
+-                                                        entry.note.substring(
+-                                                                "userHandle:"
+-                                                                        .length());
+-                                            }
+-                                            JSONObject response =
+-                                                    new JSONObject()
+-                                                    .put("clientDataJSON",
+-                                                            res.getString(
+-                                                            "clientDataJSON"))
+-                                                    .put("authenticatorData",
+-                                                            res.getString(
+-                                                            "authData"))
+-                                                    .put("signature",
+-                                                            res.getString(
+-                                                            "signature"));
+-                                            if (!userHandle.isEmpty()) {
+-                                                response.put("userHandle",
+-                                                        userHandle);
+-                                            }
+-                                            finish(tab, reqId, true, b64u(
+-                                                    new JSONObject()
+-                                                    .put("id",
+-                                                            entry.credentialId)
+-                                                    .put("type", "public-key")
+-                                                    .put("response", response)
+-                                                    .toString().getBytes()));
+-                                        } catch (Exception e) {
+-                                            finish(tab, reqId, false,
+-                                                    b64u(String.valueOf(e)
+-                                                            .getBytes()));
+-                                        }
+-                                    }));
+-                        } catch (Throwable t) {
+-                            AegisCrashTrap.breadcrumb(
+-                                    "webauthn getPick threw: " + t);
+-                        }
+-                    });
+-        } catch (Throwable t) {
+-            AegisCrashTrap.breadcrumb("webauthn getOuter threw: " + t);
+-        }
+-    }
+-
+-    /** Native confirmation dialog; the page's promise rejects on cancel. */
+-    private static void confirm(Tab tab, String reqId, String title,
+-            String message, Runnable accept) {
+-        Handler handler = sHandler;
+-        ChromeTabbedActivity activity = sActivity;
+-        if (handler == null || activity == null || activity.isFinishing()) {
+-            finish(tab, reqId, false, b64u("Browser busy".getBytes()));
+-            return;
+-        }
+-        handler.post(() -> {
+-            try {
+-                new AlertDialog.Builder(activity)
+-                        .setTitle(title)
+-                        .setMessage(message)
+-                        .setPositiveButton("Use this device",
+-                                (d, w) -> accept.run())
+-                        .setNegativeButton("Cancel",
+-                                (d, w) -> finish(tab, reqId, false,
+-                                        b64u("Cancelled".getBytes())))
+-                        .setOnCancelListener(d -> finish(tab, reqId, false,
+-                                b64u("Cancelled".getBytes())))
+-                        .show();
+-            } catch (Throwable t) {
+-                AegisCrashTrap.breadcrumb("webauthn dialog threw: " + t);
+-                finish(tab, reqId, false,
+-                        b64u("Dialog failed".getBytes()));
+-            }
+-        });
+-    }
+-
+-    /** Delivers a result to the page. reqId is regex-validated at the
+-     *  drain boundary; payload is always base64url ASCII, so the JS line
+-     *  cannot be injected through page data. */
+-    private static void finish(
+-            Tab tab, String reqId, boolean ok, String payload) {
+-        Handler handler = sHandler;
+-        if (handler == null) return;
+-        handler.post(() -> {
+-            try {
+-                WebContents wc = tab.getWebContents();
+-                if (wc == null || wc.isDestroyed()) return;
+-                wc.evaluateJavaScript("window.__aegisWebauthnFinish('"
+-                        + reqId + "'," + ok + ",'" + payload + "')", null);
+-            } catch (Throwable t) {
+-                AegisCrashTrap.breadcrumb("webauthn finish threw: " + t);
+-            }
+-        });
+-    }
+-
+-    private static String b64u(byte[] in) {
+-        return Base64.encodeToString(in,
+-                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+-    }
+-
+-    private static byte[] b64d(String in) {
+-        try {
+-            return Base64.decode(in,
+-                    Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+-        } catch (IllegalArgumentException e) {
+-            return new byte[0];
+-        }
+-    }
+-}
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -1703,13 +1703,7 @@
+                     // is gone for the whole session; the dock is the only chrome.
+                     AegisTopToolbar.hide(this);
+                     org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
+-                            "toolbar-hidden");
+-                    // AEGIS (patch 246): wave-3a routing - the Aegis
+-                    // ecosystem origins (ID portal, Aegis search) get a
+-                    // navigator.credentials polyfill backed by
+-                    // AegisPasskeyProvider; wave-3b (AuthenticatorImpl
+-                    // C++ routing) supersedes this for all sites.
+-                    org.chromium.chrome.browser.aegis.AegisWebAuthnBridge.install(this);
++                            "toolbar-hidden");;
+                 } catch (Throwable t) {
+                     org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
+                             "aegis ui init threw: " + t);
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -70,7 +70,6 @@
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java",
+-  "java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
+   "java/src/org/chromium/chrome/browser/aegis/home/AegisHomeView.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisIdManager.java",
