@@ -1,0 +1,210 @@
+# 254 - fix: tab-manager sheet (footer pin, scroll, favicon) (2026-12-22)
+# User report (APK #234): new-tab pills no longer stick at the bottom,
+# many tabs cannot be scrolled through, some sites' favicons missing.
+# - group cards sat between the scroll view and the footer: with
+#   several groups the panel exceeded the 75% sheet cap and the footer
+#   was clipped off the bottom (pills gone).
+# - patch 208 clamped the scroll from a layout listener measuring only
+#   the scroll view - wrong budget and a first-frame race that left
+#   the list unscrollable.
+# - bindFavicon requested a 48dp large icon for a 26dp slot; the
+#   large-icon service letter-tiles when the cached icon is smaller
+#   than the request, hiding real favicons of small-asset sites.
+# Fixes: one scrollable list for every row (title + footer outside),
+# build-time measured scroll height capped at 55% of the display (no
+# listener), favicon requested at displayed size with FIT_CENTER.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+@@ -46,6 +46,16 @@
+  * tab and close as a whole (TabModel group API, 156). The footer adds a
+  * normal or a private tab, so a private tab can be opened and reached even
+  * when the grid is entered from the home overlay.
++ *
++ * PATCH 254: all list rows (normal tabs, groups, private tabs) live
++ * inside ONE scroll view; the scroll height is measured at build time
++ * and capped at 55% of the display, so the footer stays pinned and
++ * the list scrolls by construction (the 208 layout-listener clamp
++ * measured only the scroll view and could miss its first-frame
++ * window). Favicons are requested at their displayed size - the
++ * large-icon service falls back to a letter tile when the cached
++ * icon is smaller than the request, so 48dp asks for a 26dp slot hid
++ * real favicons.
+  */
+ @NullMarked
+ public class AegisTabGridSheet extends AegisGlassSheet {
+@@ -71,44 +81,15 @@
+ 
+         ChromeTabbedActivity cta = (ChromeTabbedActivity) dock().getContext();
+ 
+-        // Section: normal tabs.
+-        TabModel normal = cta.getTabModelSelector().getModel(false);
+-        int normalCount = normal == null ? 0 : normal.getTabCountSupplier().get();
+-        mPanel.addView(sectionHeader(
+-                getContext().getString(R.string.aegis_sheet_tabs_title),
+-                normalCount,
+-                normalCount > 0 && normal != null
+-                        ? () -> closeTabs(normal, tabsOf(normal, normalCount))
+-                        : null));
+-
+-        // Section: native tab groups (the normal model; groups never exist
+-        // in the incognito model). Populated from the model-side group API
+-        // verified at the pin (TabModel.getAllTabGroupIds / getTabsInGroup).
+-        Set<Token> groupIds =
+-                normal == null
+-                        ? java.util.Collections.<Token>emptySet()
+-                        : normal.getAllTabGroupIds();
+-        if (groupIds.isEmpty()) {
+-            mPanel.addView(sectionLabel(getContext().getString(R.string.aegis_sheet_groups)));
+-            mPanel.addView(emptyLabel(getContext().getString(R.string.aegis_sheet_no_groups)));
+-        } else {
+-            mPanel.addView(sectionLabel(getContext().getString(R.string.aegis_sheet_groups)));
+-            for (Token id : groupIds) {
+-                View card = groupCard(normal, id);
+-                if (card != null) mPanel.addView(card);
+-            }
+-        }
+-
+-        // Section: private tabs.
+-        TabModel privateModel = cta.getTabModelSelector().getModel(true);
+-        int privateCount = privateModel == null ? 0 : privateModel.getTabCountSupplier().get();
+-        mPanel.addView(sectionHeader(
+-                getContext().getString(R.string.aegis_sheet_private),
+-                privateCount,
+-                privateCount > 0 && privateModel != null
+-                        ? () -> closeTabs(privateModel, tabsOf(privateModel, privateCount))
+-                        : null));
+-
++        // AEGIS (patch 254): every list row - normal tabs, groups and
++        // private tabs - lives inside ONE scrollable list; only the
++        // title and the footer stay outside. The 130-era layout put
++        // the group cards BETWEEN the scroll view and the footer, so a
++        // session with several groups pushed the footer out of the
++        // 75% sheet cap (the "new tab pills no longer stick" report),
++        // and patch 208's layout-listener clamp measured only the
++        // scroll view - it could miss its first-frame window and leave
++        // the list unscrollable ("cannot scroll through all tabs").
+         ScrollView scroll = new ScrollView(getContext());
+         scroll.setVerticalScrollBarEnabled(false);
+         LinearLayout list = new LinearLayout(getContext());
+@@ -150,12 +131,50 @@
+                             return true;
+                     }
+                 });
++
++        // Section: normal tabs.
++        TabModel normal = cta.getTabModelSelector().getModel(false);
++        int normalCount = normal == null ? 0 : normal.getTabCountSupplier().get();
++        list.addView(sectionHeader(
++                getContext().getString(R.string.aegis_sheet_tabs_title),
++                normalCount,
++                normalCount > 0 && normal != null
++                        ? () -> closeTabs(normal, tabsOf(normal, normalCount))
++                        : null));
+         if (normal != null && normalCount > 0) {
+             for (int i = 0; i < normalCount; i++) {
+                 Tab tab = normal.getTabAt(i);
+                 if (tab != null) list.addView(tabCard(tab, false));
+             }
+         }
++
++        // Section: native tab groups (the normal model; groups never exist
++        // in the incognito model). Populated from the model-side group API
++        // verified at the pin (TabModel.getAllTabGroupIds / getTabsInGroup).
++        Set<Token> groupIds =
++                normal == null
++                        ? java.util.Collections.<Token>emptySet()
++                        : normal.getAllTabGroupIds();
++        if (groupIds.isEmpty()) {
++            list.addView(sectionLabel(getContext().getString(R.string.aegis_sheet_groups)));
++            list.addView(emptyLabel(getContext().getString(R.string.aegis_sheet_no_groups)));
++        } else {
++            list.addView(sectionLabel(getContext().getString(R.string.aegis_sheet_groups)));
++            for (Token id : groupIds) {
++                View card = groupCard(normal, id);
++                if (card != null) list.addView(card);
++            }
++        }
++
++        // Section: private tabs.
++        TabModel privateModel = cta.getTabModelSelector().getModel(true);
++        int privateCount = privateModel == null ? 0 : privateModel.getTabCountSupplier().get();
++        list.addView(sectionHeader(
++                getContext().getString(R.string.aegis_sheet_private),
++                privateCount,
++                privateCount > 0 && privateModel != null
++                        ? () -> closeTabs(privateModel, tabsOf(privateModel, privateCount))
++                        : null));
+         if (privateCount == 0) {
+             list.addView(emptyLabel(getContext().getString(R.string.aegis_sheet_empty_private)));
+         } else if (privateModel != null) {
+@@ -165,28 +184,30 @@
+             }
+         }
+         scroll.addView(list);
++        // Deterministic height (patch 254): measure the content once at
++        // build time with the panel's real width and cap the scroll at
++        // 55% of the display height - 0.75 sheet cap minus title,
++        // headers and footer. No layout listener, no first-frame race:
++        // the footer is pinned and the list scrolls by construction.
++        int screenH = getResources().getDisplayMetrics().heightPixels;
++        int sheetPad =
++                getContext().getResources().getDimensionPixelSize(
++                        R.dimen.aegis_sheet_padding);
++        int wSpec = View.MeasureSpec.makeMeasureSpec(
++                Math.max(0,
++                        getResources().getDisplayMetrics().widthPixels
++                                - 2 * sheetPad),
++                View.MeasureSpec.EXACTLY);
++        list.measure(wSpec,
++                View.MeasureSpec.makeMeasureSpec(0,
++                        View.MeasureSpec.UNSPECIFIED));
++        int scrollH = Math.min((int) (screenH * 0.55),
++                list.getMeasuredHeight());
+         mPanel.addView(
+                 scroll,
+                 new LinearLayout.LayoutParams(
+                         ViewGroup.LayoutParams.MATCH_PARENT,
+-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+-        // AEGIS (patch 208, r183): wrap-content let the list grow past
+-        // the screen with many tabs, pushing the New tab / New private
+-        // tab footer off - clamp the scroll so the footer stays pinned.
+-        scroll.addOnLayoutChangeListener(
+-                (v, l, t, r, b, ol, ot, orr, ob) -> {
+-                    int max =
+-                            (int) (scroll.getRootView().getHeight() * 0.62);
+-                    if (scroll.getHeight() > max) {
+-                        LinearLayout.LayoutParams lp =
+-                                (LinearLayout.LayoutParams)
+-                                        scroll.getLayoutParams();
+-                        if (lp.height != max) {
+-                            lp.height = max;
+-                            scroll.setLayoutParams(lp);
+-                        }
+-                    }
+-                });
++                        scrollH));
+         mPanel.addView(footerRow());
+     }
+ 
+@@ -362,6 +383,12 @@
+         // switcher; a letter tile fills it until the icon arrives.
+         ImageView favicon = new ImageView(getContext());
+         int fav = (int) (26 * getResources().getDisplayMetrics().density);
++        // AEGIS (patch 254): request the icon at the size it is shown
++        // and scale it to fit. The large-icon service answers with a
++        // letter-tile fallback when the cached icon is smaller than
++        // the request - asking 48dp for a 26dp slot hid real favicons
++        // ("some websites' favicons do not show correctly" report).
++        favicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+         favicon.setImageBitmap(plainTile(private_));
+         LinearLayout.LayoutParams favLp = new LinearLayout.LayoutParams(fav, fav);
+         favLp.rightMargin = (int) (12 * getResources().getDisplayMetrics().density);
+@@ -616,7 +643,7 @@
+             bridgeFor(tab)
+                     .getLargeIconForUrl(
+                             tab.getUrl(),
+-                            (int) (48 * getResources().getDisplayMetrics().density),
++                            (int) (26 * getResources().getDisplayMetrics().density),
+                             (bmp, fallbackColor, isDefaultColor, iconType) -> {
+                                 sUi.post(
+                                         () -> {

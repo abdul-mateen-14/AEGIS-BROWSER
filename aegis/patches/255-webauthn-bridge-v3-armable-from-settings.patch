@@ -1,0 +1,247 @@
+# 255 - fix: WebAuthn bridge v3, armable from settings (2026-12-22)
+# User report (APK #234): "the passkey experimental button is also not
+# working". Root cause: the passwords page lives in SettingsActivity -
+# a separate activity - so 252's `getActivity() instanceof
+# ChromeTabbedActivity` gate was never true, returned false, and the
+# switch silently snapped back: the bridge never armed, nothing was
+# injected, zero feedback.
+# Fixes:
+# - requestArm(context, arm): session-scoped volatile intent (never
+#   persisted - 252's crash-loop safety holds), toast feedback,
+#   immediate install when the caller IS the browser activity;
+# - onBrowserResumed: new CTA onResumeWithNative hook applies the
+#   pending arm when the user returns from settings;
+# - visible diagnostics end to end: toasts on arm, on polyfill
+#   injection, on captured WebAuthn requests, and on every failure
+#   with its decoded reason (a rejected page promise is otherwise
+#   invisible);
+# - the once-per-URL injection set becomes a 3 s window map: a fresh
+#   document at the same URL gets re-injected (the 246 guard left
+#   such pages dead); the polyfill is idempotent.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -23,9 +23,9 @@
+ import org.json.JSONObject;
+ 
+ import java.util.ArrayList;
+-import java.util.HashSet;
++import java.util.HashMap;
+ import java.util.List;
+-import java.util.Set;
++import java.util.Map;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ 
+@@ -141,7 +141,18 @@
+     private static @Nullable ChromeTabbedActivity sActivity;
+     private static @Nullable Handler sHandler;
+     private static @Nullable Tab sObservedTab;
+-    private static final Set<String> sInjectedUrls = new HashSet<>();
++    // AEGIS (patch 255): the arm request outlives the settings page -
++    // the passwords page lives in SettingsActivity, never the browser
++    // activity. Session-scoped and NEVER persisted (the 252 crash-loop
++    // safety holds: a process start resets it to off).
++    private static volatile boolean sArmed;
++    /** spec -> last injection millis (patch 255). A re-entry to the
++     *  same URL loads a FRESH document without the polyfill, which the
++     *  246 once-per-URL set never re-injected - a second silent dead
++     *  page. The polyfill is idempotent, so repeats are safe; the
++     *  window only throttles observer-event spam. */
++    private static final Map<String, Long> sLastInjectAt =
++            new HashMap<>();
+     private static final ExecutorService sExecutor =
+             Executors.newSingleThreadExecutor();
+ 
+@@ -174,6 +185,40 @@
+         }
+     }
+ 
++    /** AEGIS (patch 255): the settings switch arms the experiment.
++     *  252 gated the arm on the caller being ChromeTabbedActivity -
++     *  but the passwords page lives in SettingsActivity, so the gate
++     *  rejected every arm and the switch silently did nothing. Arming
++     *  now records the session-scoped intent (+ toast feedback) and
++     *  the browser activity applies it on resume. */
++    public static void requestArm(android.content.Context context,
++            boolean arm) {
++        sArmed = arm;
++        try {
++            android.widget.Toast.makeText(context,
++                    arm ? "Passkey experiment armed - return to the"
++                            + " browser and open an Aegis site"
++                            : "Passkey experiment off",
++                    android.widget.Toast.LENGTH_LONG).show();
++        } catch (Throwable ignored) {
++        }
++        if (!arm) {
++            shutdown();
++            return;
++        }
++        if (context instanceof ChromeTabbedActivity) {
++            install((ChromeTabbedActivity) context);
++        }
++    }
++
++    /** AEGIS (patch 255): called from ChromeTabbedActivity's
++     *  onResumeWithNative - applies a pending arm request (the switch
++     *  was flipped while the settings activity was on top). */
++    public static void onBrowserResumed(ChromeTabbedActivity activity) {
++        if (!sArmed || sActivity != null) return;
++        install(activity);
++    }
++
+     /** AEGIS (patch 252): session teardown for the settings switch -
+      *  stops the poller, detaches the observer, drops all state. */
+     public static void shutdown() {
+@@ -185,7 +230,8 @@
+             sObservedTab = null;
+             sActivity = null;
+             sHandler = null;
+-            sInjectedUrls.clear();
++            sArmed = false;
++            sLastInjectAt.clear();
+             AegisCrashTrap.breadcrumb("webauthn: disarmed");
+         } catch (Throwable t) {
+             AegisCrashTrap.breadcrumb("webauthn disarm threw: " + t);
+@@ -242,7 +288,11 @@
+             Uri u = Uri.parse(spec);
+             String host = u.getHost() == null ? "" : u.getHost();
+             if (!isEcosystemHost(host)) return;
+-            if (!sInjectedUrls.add(spec)) return;
++            long now = android.os.SystemClock.elapsedRealtime();
++            Long at = sLastInjectAt.get(spec);
++            if (at != null && now - at < 3000) return;
++            sLastInjectAt.put(spec, now);
++            if (sLastInjectAt.size() > 32) sLastInjectAt.clear();
+             final Tab t = tab;
+             final String aegisHost = host;
+             new Handler(Looper.getMainLooper())
+@@ -252,6 +302,7 @@
+                             if (wc == null || wc.isDestroyed()) return;
+                             wc.evaluateJavaScript(POLYFILL_JS, null);
+                             startDrain(t, spec);
++                            toast("Passkey layer active on this page");
+                             AegisCrashTrap.breadcrumb(
+                                     "webauthn: injected " + aegisHost);
+                         } catch (Throwable tr) {
+@@ -301,6 +352,8 @@
+                 JSONObject item = items.getJSONObject(i);
+                 String reqId = item.optString("reqId");
+                 String kind = item.optString("kind");
++                toast("WebAuthn request captured ("
++                        + (kind.isEmpty() ? "request" : kind) + ")");
+                 if (!reqId.matches("[A-Za-z0-9]{1,32}")) continue;
+                 JSONObject opts = null;
+                 try {
+@@ -550,6 +603,17 @@
+             Tab tab, String reqId, boolean ok, String payload) {
+         Handler handler = sHandler;
+         if (handler == null) return;
++        if (!ok) {
++            // AEGIS (patch 255): the page shows nothing when its
++            // promise rejects - surface the reason in the system UI
++            // too (the user saw "nothing happens" with no signal).
++            String reason = new String(b64d(payload),
++                    java.nio.charset.StandardCharsets.UTF_8);
++            if (reason.length() > 90) {
++                reason = reason.substring(0, 90) + "...";
++            }
++            toast("Passkey request failed: " + reason);
++        }
+         handler.post(() -> {
+             try {
+                 WebContents wc = tab.getWebContents();
+@@ -561,6 +625,22 @@
+             }
+         });
+     }
++
++    /** Main-thread toast for the experiment's visible diagnostics
++     *  (patch 255): arming, injection, capture and failures are
++     *  otherwise invisible. */
++    private static void toast(String message) {
++        Handler handler = sHandler;
++        ChromeTabbedActivity activity = sActivity;
++        if (handler == null || activity == null) return;
++        handler.post(() -> {
++            try {
++                android.widget.Toast.makeText(activity, message,
++                        android.widget.Toast.LENGTH_SHORT).show();
++            } catch (Throwable ignored) {
++            }
++        });
++    }
+ 
+     private static String b64u(byte[] in) {
+         return Base64.encodeToString(in,
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -88,6 +88,7 @@
+ import org.chromium.chrome.browser.actor.ActorForegroundServiceController;
+ import org.chromium.chrome.browser.actor.ActorNotificationService;
+ import org.chromium.chrome.browser.actor.ActorTabStateHelper;
++import org.chromium.chrome.browser.aegis.AegisWebAuthnBridge;
+ import org.chromium.chrome.browser.aegis.dock.AegisDockView;
+ import org.chromium.chrome.browser.aegis.dock.AegisTopToolbar;
+ import org.chromium.chrome.browser.app.ChromeActivity;
+@@ -1824,6 +1825,10 @@
+ 
+     @Override
+     public void onResumeWithNative() {
++        // AEGIS (patch 255): the passkey experiment arms from the
++        // passwords settings page (SettingsActivity); resume is where
++        // a pending arm request becomes live in the browser.
++        AegisWebAuthnBridge.onBrowserResumed(this);
+         // While the super#onResumeWithNative call below also invokes #startUmaSession, we call
+         // it here (early) as well to setup the UMA activity state for any metrics emitted prior
+         // to call to super#onResumeWithNative below. It's safe to call #startUmaSession in both
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -28,7 +28,6 @@
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+-import org.chromium.chrome.browser.ChromeTabbedActivity;
+ import org.chromium.chrome.browser.aegis.sync.AegisCrypto;
+ import org.chromium.chrome.browser.aegis.sync.AegisSyncClient;
+ import org.chromium.chrome.browser.password_manager.PasswordStoreBridge;
+@@ -148,28 +147,22 @@
+                 preference.setLayoutResource(R.layout.aegis_pw_row);
+             }
+         }
+-        // AEGIS (patch 252): session-only experimental WebAuthn arming.
+-        // The bridge (patch 246, reverted by 249 after the silent
+-        // native crash) returns behind an explicit, NEVER-persisted
+-        // switch: every process start begins OFF, so a fatal bridge
+-        // failure cannot crash-loop. A death is captured by the
+-        // patch-251 native dump harvester.
++        // AEGIS (patch 255): arm/disarm via requestArm. 252 gated the
++        // arm on the calling activity being the ChromeTabbedActivity -
++        // but the passwords page lives in SettingsActivity, so the
++        // gate rejected every arm and the switch silently did nothing.
++        // The arm intent is session-scoped state applied by the
++        // browser activity on resume; feedback is a toast, not
++        // silence. Still never persisted (crash-loop safety, 252), and
++        // a death is captured by the patch-251 dump harvester.
+         Preference webauthnRow = findPreference(PREF_WEBAUTHN);
+         if (webauthnRow != null) {
+             webauthnRow.setPersistent(false);
+             webauthnRow.setOnPreferenceChangeListener((preference,
+                     newValue) -> {
+-                if (!(Boolean) newValue) {
+-                    AegisWebAuthnBridge.shutdown();
+-                    return true;
+-                }
+-                android.app.Activity activity = getActivity();
+-                if (activity instanceof ChromeTabbedActivity) {
+-                    AegisWebAuthnBridge.install(
+-                            (ChromeTabbedActivity) activity);
+-                    return true;
+-                }
+-                return false;
++                AegisWebAuthnBridge.requestArm(getActivity(),
++                        (Boolean) newValue);
++                return true;
+             });
+         }
+         // AEGIS (patch 234): the sync row reports the engine's last
