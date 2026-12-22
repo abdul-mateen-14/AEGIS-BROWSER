@@ -1,0 +1,154 @@
+# 256 - fix: WebAuthn executor + vault crash hardening (2026-12-22)
+# User report (APK #235): "crashing on going to add passkey on aegis id
+# after turning on experimental toggle". The bridge ran everything on
+# one single-thread executor whose tasks caught only Exception:
+# an uncaught Error killed the worker thread, and every later drain
+# tick then submitted to the dead executor - the
+# RejectedExecutionException propagated out of the JavaScriptCallback
+# on the UI thread and crashed the browser. AegisPwVault.post had the
+# same Exception-only runner.
+# Fix: safeExec for all bridge submissions (worker-side Throwable
+# containment + submit guard), create/get task bodies catch
+# Throwable and reject the page promise instead, vault runner catches
+# Throwable and its submit is guarded. No uncaught throwable reaches
+# the default handler from this path anymore.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -328,8 +328,8 @@
+                     String now = url == null ? "" : url.getSpec();
+                     if (!now.equals(spec)) return; // navigated away
+                     wc.evaluateJavaScript(DRAIN_JS,
+-                            (JavaScriptCallback) result -> sExecutor
+-                                    .execute(() -> handleDrained(
++                            (JavaScriptCallback) result -> safeExec(
++                                    () -> handleDrained(
+                                             tab, spec, result)));
+                     if (sHandler != null) sHandler.postDelayed(this,
+                             DRAIN_INTERVAL_MS);
+@@ -406,7 +406,7 @@
+                                     ? "" : "\nUser: " + username)
+                             + "\n\nThis device will hold the passkey's"
+                             + " private key.",
+-                    () -> sExecutor.execute(() -> {
++                    () -> safeExec(() -> {
+                         try {
+                             JSONObject res = AegisPasskeyProvider
+                                     .makeCredential(rpId, origin, challenge);
+@@ -440,15 +440,15 @@
+                                                     .put("type", "public-key")
+                                                     .put("response", response)
+                                                     .toString().getBytes()));
+-                                        } catch (Exception e) {
++                                        } catch (Throwable t) {
+                                             finish(tab, reqId, false,
+-                                                    b64u(String.valueOf(e)
++                                                    b64u(String.valueOf(t)
+                                                             .getBytes()));
+                                         }
+                                     });
+-                        } catch (Exception e) {
++                        } catch (Throwable t) {
+                             finish(tab, reqId, false,
+-                                    b64u(String.valueOf(e).getBytes()));
++                                    b64u(String.valueOf(t).getBytes()));
+                         }
+                     }));
+         } catch (Throwable t) {
+@@ -512,7 +512,7 @@
+                                             + entry.username
+                                             + "\n\nUse the passkey saved on"
+                                             + " this device?",
+-                                    () -> sExecutor.execute(() -> {
++                                    () -> safeExec(() -> {
+                                         try {
+                                             JSONObject res = AegisPasskeyProvider
+                                                     .getAssertion(rpId,
+@@ -550,9 +550,9 @@
+                                                     .put("type", "public-key")
+                                                     .put("response", response)
+                                                     .toString().getBytes()));
+-                                        } catch (Exception e) {
++                                        } catch (Throwable t) {
+                                             finish(tab, reqId, false,
+-                                                    b64u(String.valueOf(e)
++                                                    b64u(String.valueOf(t)
+                                                             .getBytes()));
+                                         }
+                                     }));
+@@ -642,6 +642,30 @@
+         });
+     }
+ 
++    /** AEGIS (patch 256): the bridge's single executor thread must
++     *  NEVER die. An uncaught Error (first-touch crypto init, OOM, ...)
++     *  killed the worker; every later drain tick then submitted to the
++     *  dead executor and the RejectedExecutionException propagated out
++     *  of the JavaScriptCallback ON THE UI THREAD - the "Add passkey"
++     *  crash of APK #235. All submissions go through here: task
++     *  throwables are contained inside the worker, submit failures are
++     *  logged and dropped. */
++    private static void safeExec(Runnable task) {
++        try {
++            sExecutor.execute(() -> {
++                try {
++                    task.run();
++                } catch (Throwable t) {
++                    AegisCrashTrap.breadcrumb(
++                            "webauthn task threw: " + t);
++                }
++            });
++        } catch (Throwable t) {
++            AegisCrashTrap.breadcrumb(
++                    "webauthn submit threw: " + t);
++        }
++    }
++
+     private static String b64u(byte[] in) {
+         return Base64.encodeToString(in,
+                 Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
+@@ -109,19 +109,31 @@
+         mContext = context.getApplicationContext();
+     }
+ 
+-    /** Runs {@code task} on the vault sequence; result lands on the UI thread. */
++    /** Runs {@code task} on the vault sequence; result lands on the UI thread.
++     *  AEGIS (patch 256): the runner catches Throwable (an Error here
++     *  killed the shared vault thread and crashed the process via the
++     *  default handler) and the submit itself is guarded - a dead
++     *  executor must surface as an error callback, never as an
++     *  uncaught RejectedExecutionException on the caller's thread. */
+     public <T> void post(VaultTask<T> task, Callback<T> callback) {
+-        EXECUTOR.execute(() -> {
+-            try {
+-                T result = task.run(this);
+-                android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+-                h.post(() -> callback.onDone(result, null));
+-            } catch (Exception e) {
+-                Log.w(TAG, "vault task failed", e);
+-                android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+-                h.post(() -> callback.onDone(null, e.getMessage()));
+-            }
+-        });
++        try {
++            EXECUTOR.execute(() -> {
++                try {
++                    T result = task.run(this);
++                    android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
++                    h.post(() -> callback.onDone(result, null));
++                } catch (Throwable e) {
++                    Log.w(TAG, "vault task failed", e);
++                    android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
++                    h.post(() -> callback.onDone(null, String.valueOf(e)));
++                }
++            });
++        } catch (Throwable submitError) {
++            Log.w(TAG, "vault submit failed", submitError);
++            new android.os.Handler(android.os.Looper.getMainLooper())
++                    .post(() -> callback.onDone(null,
++                            String.valueOf(submitError)));
++        }
+     }
+ 
+     /** Vault work unit. */
