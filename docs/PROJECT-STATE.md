@@ -105,6 +105,23 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-22 ~14:0xZ - APK #235 两报告定案，256+257 @ 51586d7，APK #236 派发：**
+- **① Add passkey 崩溃**：桥的唯一 executor 线程的任务只接 Exception；未捕获 Error 杀死
+  worker 后，后续每个 drain tick 向死线程提交 -> RejectedExecutionException 从
+  JavaScriptCallback 在 **UI 线程**抛出 -> 浏览器崩溃。**256 = safeExec**（worker 侧
+  Throwable 包容 + 提交侧守卫），create/get 任务体 Throwable 化（页面 promise 拒绝而非崩溃），
+  AegisPwVault.post 同样加固。
+- **② "重启后密码消失，要重新同步"**：**密码从未被删**。设置页 reloadList 的 197 重试只接
+  RuntimeException，而桥的预加载空读**返回空列表不抛异常**；onSavedPasswordsChanged 只在
+  写操作时回调（初始加载不回调；cursor 最新时重启后的首个 auto cycle 零写入）-> 列表停在
+  空读上。手动同步的处理函数结尾 reloadList() -> "重新同步就回来了"的假象。
+  **257 = 列表空读轮询**（3 x 1.5s "Loading saved passwords..." 行）+ 引擎 merge 阶段
+  预加载空读守卫（一次性推迟 2.5s，防重复插入）。
+- 事故记录：本会话工作区发生两次误操作（外层仓库误 reset + .git/.secrets 误删）。
+  AEGIS-BROWSER 主线无损（GitHub @ 51586d7）；**本地 .secrets 中 cf_token / cf_account_id /
+  banked_*.log 无法恢复**（gh_token 已从会话上下文重建）。预检脚本顺带修复两个长期隐患：
+  patch_paths 不剥 diff 时间戳 + 二进制 stock 基线（PNG）从未被播种（fetch_bytes + diff
+  --git 解析），180/180。
 **UPDATE Dec-22 ~12:3xZ — 四报告定案（APK #234），253+254+255 @ 1aad6c3，APK #235 派发：**
 - **① 密码同步只存一条并删旧（最严重）**：#222 的 tombstone 风暴经 242 的漏洞回归。
   mEverNonEmptyPassword 是进程级证明，但 stop()（登出）销毁 bridge；重登新建的 bridge 在
