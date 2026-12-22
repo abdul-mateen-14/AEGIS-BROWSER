@@ -1,0 +1,186 @@
+# 258 - fix: startup rehydrate from the sync snapshot (2026-12-22)
+# User report (APK #236): the 257 poll did not fill the list - the
+# store is genuinely empty across restarts (the "UI illusion" theory
+# is dead) - and the poll itself re-rendered the page four times per
+# open (laggy). The 110 patch ported the desktop LoginDatabase backend
+# to Android (de-googled builds have no GMS Core, so the stock GMS
+# backends were unavailable); that backend's OSCrypt row encryption
+# (no Android key provider exists under os_crypt/async/browser/) is
+# the suspect for rows not surviving a restart. Chrome/Brave differ
+# because they run the GMS-backed Android backends.
+# Fix: when the store reads EMPTY against a NON-EMPTY password
+# snapshot, the engine re-inserts the snapshot payloads into the store
+# (one-shot, bounded waits, mApplyingRemote guard) - the list then
+# refreshes via the store observer, no polling. The 257 poll is
+# removed. The WebAuthn polyfill now injects at 150 ms (was 500 ms) to
+# shrink the window in which the page's own create() can reach the
+# native WebAuthn stack un-wrapped.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -116,6 +116,8 @@
+     // APK #222 report (Dec 15): tombstones then pulled back and applied,
+     // deleting the local copies too.
+     private boolean mEverNonEmptyPassword;
++    // AEGIS (patch 258): bounded wait counter for rehydrateStore.
++    private int mRehydrateWaits;
+     private boolean mEverNonEmptyVault;
+     private int mConflictRetries;
+     private @Nullable Runnable mTick;
+@@ -192,6 +194,94 @@
+         };
+         mTick = tick;
+         mHandler.postDelayed(tick, TICK_MS);
++        // AEGIS (patch 258): one-shot startup rehydrate - see
++        // rehydrateStore. Runs well after the store's async load and
++        // the first cycle, costs nothing when the store is healthy.
++        mHandler.postDelayed(this::rehydrateStore, 4000);
++    }
++
++    /**
++     * AEGIS (patch 258): startup rehydrate. The local LoginDatabase
++     * backend (patch 110 port) can come up with ZERO rows after a
++     * restart - observed on-device as "passwords gone after every
++     * restart, re-sync brings them back" (APK #235/#236) - while the
++     * server copy and the push snapshot both survive. Whatever the
++     * store loses between sessions (the ported backend's OSCrypt row
++     * encryption is the suspect), the snapshot in prefs holds the same
++     * payloads the server has, so a store that reads EMPTY against a
++     * NON-EMPTY password snapshot is re-inserted from the snapshot.
++     * The store observer then refreshes the settings list by itself.
++     * Bounded wait sequence: the first empty reads may just be the
++     * store's async load racing us (patch 253 lesson), so up to 3 more
++     * 5 s waits before acting; a running cycle defers too.
++     */
++    private void rehydrateStore() {
++        if (!mStarted || mBridge == null) return;
++        JSONObject last;
++        try {
++            last = new JSONObject(prefs().getString(SNAPSHOT_KEY, "{}"));
++        } catch (Exception badSnapshot) {
++            return;
++        }
++        JSONArray names = last.names();
++        if (names == null) return;
++        int passwordKeys = 0;
++        for (int i = 0; i < names.length(); i++) {
++            String key = names.optString(i);
++            if (!key.startsWith(AegisPwVault.KEY_PREFIX)) passwordKeys++;
++        }
++        if (passwordKeys == 0) return;
++        if (mCycleRunning) {
++            if (mRehydrateWaits < 4) {
++                mRehydrateWaits++;
++                mHandler.postDelayed(this::rehydrateStore, 5000);
++            }
++            return;
++        }
++        List<PasswordStoreCredential> current = snapshotStore(mBridge);
++        if (current != null && !current.isEmpty()) return;  // store alive
++        if (mRehydrateWaits < 4) {
++            mRehydrateWaits++;
++            mHandler.postDelayed(this::rehydrateStore, 5000);
++            return;
++        }
++        mApplyingRemote = true;
++        int restored = 0;
++        String errorText = null;
++        try {
++            for (int i = 0; i < names.length(); i++) {
++                String key = names.optString(i);
++                if (key.startsWith(AegisPwVault.KEY_PREFIX)) continue;
++                String payloadStr = last.optString(key);
++                if (payloadStr.isEmpty()) continue;
++                JSONObject payload = new JSONObject(payloadStr);
++                String url = payload.optString("url");
++                if (url.isEmpty()) continue;
++                try {
++                    mBridge.insertPasswordCredential(
++                            new PasswordStoreCredential(
++                                    new org.chromium.url.GURL(url),
++                                    payload.optString("username"),
++                                    payload.optString("password")));
++                    restored++;
++                } catch (RuntimeException insertError) {
++                    android.util.Log.e("AegisStoreWrite",
++                            "rehydrate insert failed", insertError);
++                    errorText = insertError.getClass().getSimpleName();
++                    break;
++                }
++            }
++        } catch (Exception rehydrateError) {
++            errorText = rehydrateError.getClass().getSimpleName();
++        } finally {
++            mApplyingRemote = false;
++        }
++        writeStatus(restored > 0,
++                restored > 0
++                        ? "Restored " + restored + " local passwords from"
++                        + " the sync snapshot"
++                        : "Local store empty; rehydrate failed"
++                        + (errorText == null ? "" : " (" + errorText + ")"));
+     }
+ 
+     /**
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -118,10 +118,6 @@
+             android.os.Looper.getMainLooper());
+     private @Nullable String mPendingExportPassphrase;
+     private int mStoreRetries;
+-    // AEGIS (patch 257): bounded poll counter for the pre-load empty
+-    // read (see reloadList) - the store's async load fires no
+-    // observer callback, so an empty first read must be re-checked.
+-    private int mEmptyPolls;
+     private @Nullable String mPendingImportPassphrase;
+ 
+     @Override
+@@ -266,27 +262,15 @@
+             return;
+         }
+         mStoreRetries = 0;   // store came back: clear the backoff counter
+-        mEmptyPolls = 0;     // store came back non-empty: clear the poll
+         Collections.sort(creds, (a, b) -> a.getUrl().getHost().compareToIgnoreCase(
+                 b.getUrl().getHost()));
+         if (creds.isEmpty()) {
+-            // AEGIS (patch 257): getAllCredentials returns an EMPTY
+-            // NON-NULL list while the store's async load is still in
+-            // flight (it never throws, so the patch-197 retry above
+-            // does not cover it) and onSavedPasswordsChanged only
+-            // fires on writes - the initial load fires nothing. The
+-            // list then sat on the empty read until the user tapped
+-            // sync, reading as "passwords are gone after every
+-            // restart" (the manual handler's reloadList was the only
+-            // thing that ever re-read a loaded store). Poll a bounded
+-            // few times before showing the empty state.
+-            if (mEmptyPolls < 3) {
+-                mEmptyPolls++;
+-                addRow(list, "Loading saved passwords\u2026",
+-                        "Reading the password store", null);
+-                mHandler.postDelayed(this::reloadList, 1500);
+-                return;
+-            }
++            // AEGIS (patch 258): the 257 poll is gone - it re-rendered
++            // the page four times per open (laggy) and could not fill
++            // the list anyway, because the store really is empty after
++            // a restart. The engine's rehydrateStore (patch 258)
++            // refills the store from the sync snapshot and this list
++            // refreshes itself via onSavedPasswordsChanged.
+             addRow(list, "No saved passwords",
+                     "Passwords you save while browsing appear here", null);
+             attachAddPasswordRow(list);
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -69,7 +69,12 @@
+     private static final String[] ECOSYSTEM_HOSTS = {
+         "aegis-id.pages.dev", "aegis-search.aegis-search.workers.dev"};
+ 
+-    private static final long INJECT_DELAY_MS = 500;
++    // AEGIS (patch 258): 500 ms left a window in which the page's own
++    // navigator.credentials.create() can fire and reach the native
++    // WebAuthn stack before the polyfill is armed (a crash suspect at
++    // exactly "going to add passkey"). 150 ms shrinks it 3x; the 3 s
++    // per-URL dedupe in maybeInject still prevents repeat injections.
++    private static final long INJECT_DELAY_MS = 150;
+     private static final long DRAIN_INTERVAL_MS = 350;
+     static final String POLYFILL_JS = """
+ (function(){
