@@ -105,6 +105,35 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-22 ~12:3xZ — 四报告定案（APK #234），253+254+255 @ 1aad6c3，APK #235 派发：**
+- **① 密码同步只存一条并删旧（最严重）**：#222 的 tombstone 风暴经 242 的漏洞回归。
+  mEverNonEmptyPassword 是进程级证明，但 stop()（登出）销毁 bridge；重登新建的 bridge 在
+  异步原生加载落地前 getAllCredentials() 返回**空非 null**，此时 proven 仍 true → 重登后
+  首个 cycle 对着已填充快照全量 tombstone → 服务器清空 → pull 回来连本地一起删。用户反复
+  登入登出测 passkey，正好踩中（trading.aquafunded.com 是风暴后新存的所以幸存）。
+  **253 = 防误删**：stop()/tryAcquireBridge() 重置证明；可读但为空的 store 读对着含密码
+  key 的快照时，**2.5s 后重读确认**才允许 tombstone（真删除仍传播；确认读不可用则按
+  patch-209 规则不 tombstone）。
+- **② tab 管理页 pills 不贴底 + 不能滚**：分组卡片在 ScrollView 与 footer 之间 → 多组时
+  panel 超 75% 封顶把 footer 裁出屏幕；208 的布局监听 clamp 只量 ScrollView 且首帧竞态
+  可完全错过。**254**：所有列表行进单一 ScrollView（title/footer 在外），构建时用真实
+  panel 宽度 measure 内容高、封顶 55% 显示高——无监听器、无竞态，footer 按构造固定。
+- **③ favicon 显示不对**：bindFavicon 为 26dp 槽请求 48dp 大图标；LargeIconService 在
+  缓存图标小于请求尺寸时回退字母块 → 小图标站点真图标被隐藏。**254**：按显示尺寸（26dp）
+  请求 + FIT_CENTER。gitiles 对 chrome/browser/favicon 与 browser_ui/favicon 均 404
+  （156 里 FaviconHelper 已迁移），放弃 FaviconHelper 小图标二段回退，只用已验证 API。
+- **④ passkey 实验开关无效**：**252 的致命伤 = 设置页跑在 SettingsActivity**（独立
+  Activity），`getActivity() instanceof ChromeTabbedActivity` 永远 false → return false →
+  开关静默弹回，桥从未武装。另 sInjectedUrls 一次性守卫使"离开再回来"的同 URL 永不重注入。
+  门户 app.js 抓取确认：标准 credentials.get/create({publicKey})，无 isUserVerifying
+  探测 → polyfill 覆盖足够，问题纯在武装链路。**255 = 桥 v3**：requestArm(context, arm)
+  （会话级 volatile 意图 + toast 反馈 + 调用方恰为 CTA 时立即装）；CTA onResumeWithNative
+  新钩子 onBrowserResumed 应用挂起的武装；全链路可见诊断 toast（武装/注入/捕获/失败原因
+  解码）；注入守卫改 3s 窗口（新文档重注入，polyfill 幂等）。
+- preflight **178/178** + gate 24 + sanity + lint 绿。**APK #235 @ 1aad6c3**。
+- 用户路径：装 #235 → 开设置开关（toast 确认）→ 返回浏览器（onResume 武装 + toast）→ 开
+  aegis-id 门户 → "Passkey layer active" toast → 点 Add passkey → "captured (create)"
+  toast → 确认框 → 注册成功；任何失败都有 "Passkey request failed: 原因" toast 可直接回报。
 **UPDATE Dec-21 ~15:0xZ — UI 修复验证生效；视频定案范围；251+252 @ 38bf803，APK #234 派发：**
 - 用户装 #233 后截图：**250 的卡片修复生效**（空态行有卡面、Backup & sync 正常标题）。
 - 视频（r233）：① InfinityFree 登录页 "Log in with a Passkey" 无反应 —— **wave-3a 从不覆盖
