@@ -105,6 +105,20 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-22 ~15:0xZ - #236 两项反馈定案，258 @ 227ab60，APK #237 派发：**
+- **"轮询无用且卡"= 关键证词**：257 的空读轮询填不上列表 -> 本地商店重启后**真空**，
+  "UI 假象"理论作废，257 的轮询同时被用户证实卡顿（每开页重渲染 4 次）。
+- **根因方向（待 dump 定谳）**：110 号补丁把桌面版 LoginDatabase 后端移植到 Android
+  （de-googled 无 GMS，原厂 GMS 后端不可用）；os_crypt/async/browser/ 下**没有 Android
+  密钥提供方**（只有 DPAPI/Keychain/freedesktop/posix）——移植后端的 OSCrypt 行加密
+  密钥不稳定是行无法跨进程存活的头号嫌疑。Chrome/Brave 无此问题因为它们跑 GMS 后端。
+- **258 = 与根因无关的确定性修复**：prefs 里的 push 快照 + 服务器副本都能活过重启
+  （手动同步能找回即证明），故商店空读 + 快照非空时，从快照**一次性回灌**商店
+  （4s + 最多 3x5s 有界等待防预加载双投、mApplyingRemote 防观察者重入），
+  列表由 store observer 自行刷新——无轮询、无卡顿。257 轮询移除。
+- **崩溃仍存**：注入延迟 500->150ms 缩小页面自调 create() 未包裹窗口；executor 加固
+  已在 256。要定谳需要设备证据：**让用户发最新的 aegis-crash-*.txt / aegis-trail-*.txt**
+  （崩溃后 Downloads 里就有，trap 已在自动生成）。
 **UPDATE Dec-22 ~14:0xZ - APK #235 两报告定案，256+257 @ 51586d7，APK #236 派发：**
 - **① Add passkey 崩溃**：桥的唯一 executor 线程的任务只接 Exception；未捕获 Error 杀死
   worker 后，后续每个 drain tick 向死线程提交 -> RejectedExecutionException 从
