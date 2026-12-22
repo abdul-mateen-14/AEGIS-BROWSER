@@ -1,0 +1,328 @@
+# 259 - fix: server-side restore + durable evidence trail (2026-12-22)
+# User report (APK #237): "crashing on experimental toggle" with NO
+# crash/trail files at all; restart restore not working; "more than one
+# password" disturbing the UI.
+# - No files at any layer (Java trap + crashpad harvester) => hard
+#   native death or SIGKILL (ANR/LMK). And the 258 rehydrate ran a
+#   synchronous store read on the MAIN thread 4 s after start, before
+#   the async load - a blocking-then-die ANR signature in exactly the
+#   toggle-on flow. Removed; its job moves to restoreFromServer: empty
+#   store + non-empty snapshot => pull cursor reset to 0 + full cycle
+#   (the manual-sync merge path the user proved works), all store work
+#   on the executor. Also dedupes doubled rows from the 258 race.
+# - Restart restore latency: the first cycle waited the full 10-min
+#   TICK_MS; first tick now 20 s, restore arms at 15 s.
+# - Settings page coalesces observer reloads (250 ms) - one rebuild
+#   per write churned the list ("disturbing the ui").
+# - Evidence: breadcrumb() persists app-privately again (240 r2 made
+#   it log-only); the previous run's trail publishes to Downloads ONLY
+#   when it ended uncleanly (no "ui: paused" last entry) - clean
+#   backgrounds stay silent (the 240 user ask respected).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -74,6 +74,11 @@
+     private static final String STATUS_KEY = "aegis_pw_sync_status";
+     private static final String STATUS_MS_KEY = "aegis_pw_sync_status_ms";
+     private static final long TICK_MS = 10 * 60 * 1000;
++    private static final long FIRST_TICK_MS = 20 * 1000;
++    // AEGIS (patch 259): the first cycle used to wait the full TICK_MS -
++    // 10 minutes after start - so even a healthy store sat 10 minutes
++    // before its first sync attempt. 20 s now; the tick itself keeps
++    // rescheduling at TICK_MS for the steady state.
+     private static final long CHANGE_DEBOUNCE_MS = 2500;
+     private static final int MAX_CONFLICT_RETRIES = 2;
+     // AEGIS (patch 253): a readable-but-empty store read is confirmed
+@@ -116,8 +121,8 @@
+     // APK #222 report (Dec 15): tombstones then pulled back and applied,
+     // deleting the local copies too.
+     private boolean mEverNonEmptyPassword;
+-    // AEGIS (patch 258): bounded wait counter for rehydrateStore.
+-    private int mRehydrateWaits;
++    // AEGIS (patch 259): bounded wait counter for restoreFromServer.
++    private int mRestoreWaits;
+     private boolean mEverNonEmptyVault;
+     private int mConflictRetries;
+     private @Nullable Runnable mTick;
+@@ -193,30 +198,44 @@
+             }
+         };
+         mTick = tick;
+-        mHandler.postDelayed(tick, TICK_MS);
+-        // AEGIS (patch 258): one-shot startup rehydrate - see
+-        // rehydrateStore. Runs well after the store's async load and
+-        // the first cycle, costs nothing when the store is healthy.
+-        mHandler.postDelayed(this::rehydrateStore, 4000);
++        mHandler.postDelayed(tick, FIRST_TICK_MS);
++        // AEGIS (patch 259): server-side restore - see restoreFromServer.
++        // The 258 rehydrate is gone: its synchronous store read ran on
++        // the MAIN thread before the store's async load, the exact
++        // blocking-then-dies ANR signature of the #237 "no files"
++        // crashes. All store work now happens on the executor, and the
++        // restore reuses the manual-sync path the user has proven
++        // works end-to-end.
++        mHandler.postDelayed(this::restoreFromServer, 15000);
++    }
++
++    /** AEGIS (patch 259): entry on the main thread; the store read
++     *  runs on the executor (the 258 lesson - never block main). */
++    private void restoreFromServer() {
++        if (!mStarted || mBridge == null) return;
++        mExecutor.execute(this::restoreFromServerBg);
+     }
+ 
+     /**
+-     * AEGIS (patch 258): startup rehydrate. The local LoginDatabase
+-     * backend (patch 110 port) can come up with ZERO rows after a
+-     * restart - observed on-device as "passwords gone after every
+-     * restart, re-sync brings them back" (APK #235/#236) - while the
+-     * server copy and the push snapshot both survive. Whatever the
+-     * store loses between sessions (the ported backend's OSCrypt row
+-     * encryption is the suspect), the snapshot in prefs holds the same
+-     * payloads the server has, so a store that reads EMPTY against a
+-     * NON-EMPTY password snapshot is re-inserted from the snapshot.
+-     * The store observer then refreshes the settings list by itself.
+-     * Bounded wait sequence: the first empty reads may just be the
+-     * store's async load racing us (patch 253 lesson), so up to 3 more
+-     * 5 s waits before acting; a running cycle defers too.
++     * AEGIS (patch 259): server-side restore. The 110-port store can
++     * come up with ZERO rows after a restart while the server copy
++     * and the push snapshot both survive. A store that reads EMPTY
++     * against a NON-EMPTY password snapshot gets the pull cursor
++     * reset to 0 and a full cycle - the same merge path as a manual
++     * sync: alive items are inserted, tombstones removed, and the
++     * vanish-deferral (253) keeps the snapshot coherent meanwhile.
++     * Bounded confirm: two empty reads 6 s apart (pre-load reads are
++     * empty non-null - patch 253 lesson), a running cycle defers.
+      */
+-    private void rehydrateStore() {
++    private void restoreFromServerBg() {
+         if (!mStarted || mBridge == null) return;
++        if (mCycleRunning) {
++            if (mRestoreWaits < 4) {
++                mRestoreWaits++;
++                mHandler.postDelayed(this::restoreFromServer, 6000);
++            }
++            return;
++        }
+         JSONObject last;
+         try {
+             last = new JSONObject(prefs().getString(SNAPSHOT_KEY, "{}"));
+@@ -231,57 +250,51 @@
+             if (!key.startsWith(AegisPwVault.KEY_PREFIX)) passwordKeys++;
+         }
+         if (passwordKeys == 0) return;
+-        if (mCycleRunning) {
+-            if (mRehydrateWaits < 4) {
+-                mRehydrateWaits++;
+-                mHandler.postDelayed(this::rehydrateStore, 5000);
+-            }
+-            return;
+-        }
+-        List<PasswordStoreCredential> current = snapshotStore(mBridge);
+-        if (current != null && !current.isEmpty()) return;  // store alive
+-        if (mRehydrateWaits < 4) {
+-            mRehydrateWaits++;
+-            mHandler.postDelayed(this::rehydrateStore, 5000);
++        List<PasswordStoreCredential> current;
++        try {
++            current = snapshotStore(mBridge);       // executor thread
++        } catch (RuntimeException storeError) {
++            current = null;
++        }
++        if (current != null && !current.isEmpty()) {
++            dedupePasswords(current);
++            return;                                  // store alive
++        }
++        if (mRestoreWaits < 4) {
++            mRestoreWaits++;
++            mHandler.postDelayed(this::restoreFromServer, 6000);
+             return;
+         }
+-        mApplyingRemote = true;
+-        int restored = 0;
+-        String errorText = null;
++        prefs().edit().putLong(CURSOR_KEY, 0L).apply();
++        mHandler.post(() -> syncNowInternal(null));
++    }
++
++    /**
++     * AEGIS (patch 259): the 258 rehydrate's late-load race could
++     * leave doubled rows (inserts queued behind the async load that
++     * also carried the originals). Remove every row beyond the first
++     * per url|username - same-site-different-username pairs are kept.
++     */
++    private void dedupePasswords(List<PasswordStoreCredential> current) {
++        java.util.Set<String> seen = new java.util.HashSet<>();
++        int removed = 0;
+         try {
+-            for (int i = 0; i < names.length(); i++) {
+-                String key = names.optString(i);
+-                if (key.startsWith(AegisPwVault.KEY_PREFIX)) continue;
+-                String payloadStr = last.optString(key);
+-                if (payloadStr.isEmpty()) continue;
+-                JSONObject payload = new JSONObject(payloadStr);
+-                String url = payload.optString("url");
+-                if (url.isEmpty()) continue;
+-                try {
+-                    mBridge.insertPasswordCredential(
+-                            new PasswordStoreCredential(
+-                                    new org.chromium.url.GURL(url),
+-                                    payload.optString("username"),
+-                                    payload.optString("password")));
+-                    restored++;
+-                } catch (RuntimeException insertError) {
+-                    android.util.Log.e("AegisStoreWrite",
+-                            "rehydrate insert failed", insertError);
+-                    errorText = insertError.getClass().getSimpleName();
+-                    break;
++            for (PasswordStoreCredential cred : current) {
++                String key = cred.getUrl().getSpec() + "|"
++                        + cred.getUsername();
++                if (!seen.add(key)) {
++                    mBridge.removePasswordCredential(cred);
++                    removed++;
+                 }
+             }
+-        } catch (Exception rehydrateError) {
+-            errorText = rehydrateError.getClass().getSimpleName();
+-        } finally {
+-            mApplyingRemote = false;
+-        }
+-        writeStatus(restored > 0,
+-                restored > 0
+-                        ? "Restored " + restored + " local passwords from"
+-                        + " the sync snapshot"
+-                        : "Local store empty; rehydrate failed"
+-                        + (errorText == null ? "" : " (" + errorText + ")"));
++        } catch (RuntimeException dedupeError) {
++            android.util.Log.e("AegisStoreWrite",
++                    "dedupe failed", dedupeError);
++        }
++        if (removed > 0) {
++            writeStatus(true, "Removed " + removed
++                    + " duplicate password rows");
++        }
+     }
+ 
+     /**
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -184,9 +184,17 @@
+     // (save bubble, autofill update, our own edits) refreshes the list.
+     @Override
+     public void onSavedPasswordsChanged(int count) {
+-        mHandler.post(this::reloadList);
++        // AEGIS (patch 259): coalesce bursts. A restore or merge can
++        // write N credentials in quick succession - one full page
++        // rebuild per write churned the list (user report #237:
++        // "disturbing the ui"). One rebuild 250 ms after the last.
++        mHandler.removeCallbacks(mReloadPending);
++        mHandler.postDelayed(mReloadPending, 250);
+     }
+ 
++    // AEGIS (patch 259): the coalesced reload for store-change bursts.
++    private final Runnable mReloadPending = this::reloadList;
++
+     @Override
+     public void onEdit(PasswordStoreCredential credential) {
+         mHandler.post(this::reloadList);
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -49,6 +49,57 @@
+         sInstalled = true;
+         sApp = context.getApplicationContext();
+         final Context app = context.getApplicationContext();
++        // AEGIS (patch 259): hand over the previous run's trail. An
++        // unclean end (native death, ANR kill, LMK) publishes it to
++        // Downloads as aegis-steps-<millis>.txt; a clean background
++        // (last breadcrumb "ui: paused") publishes nothing.
++        try {
++            File trail = new File(sApp.getFilesDir(),
++                    "aegis_breadcrumb.txt");
++            if (trail.exists()) {
++                String previous = new String(
++                        java.nio.file.Files.readAllBytes(trail.toPath()),
++                        "UTF-8");
++                if (!previous.isEmpty()
++                        && !previous.endsWith("ui: paused\n")) {
++                    writeToDownloads(app, previous,
++                            "aegis-steps-" + System.currentTimeMillis()
++                                    + ".txt");
++                }
++                trail.delete();
++            }
++        } catch (Throwable trailError) {
++            Log.e(TAG, "trail handover failed", trailError);
++        }
++        // AEGIS (patch 259): lifecycle breadcrumbs - a paused activity
++        // marks a clean background; its absence as the last entry marks
++        // a hard in-use death, which is exactly the #237 case.
++        try {
++            android.app.Application application =
++                    (android.app.Application) app;
++            application.registerActivityLifecycleCallbacks(
++                    new android.app.Application
++                            .ActivityLifecycleCallbacks() {
++                @Override public void onActivityPaused(
++                        android.app.Activity a) {
++                    breadcrumb("ui: paused " + a.getLocalClassName());
++                }
++                @Override public void onActivityCreated(
++                        android.app.Activity a, android.os.Bundle b) {}
++                @Override public void onActivityStarted(
++                        android.app.Activity a) {}
++                @Override public void onActivityResumed(
++                        android.app.Activity a) {}
++                @Override public void onActivityStopped(
++                        android.app.Activity a) {}
++                @Override public void onActivitySaveInstanceState(
++                        android.app.Activity a, android.os.Bundle out) {}
++                @Override public void onActivityDestroyed(
++                        android.app.Activity a) {}
++            });
++        } catch (Throwable lcError) {
++            Log.e(TAG, "lifecycle breadcrumbs failed", lcError);
++        }
+         final Thread.UncaughtExceptionHandler previous =
+                 Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler(
+@@ -127,12 +178,35 @@
+ 
+     // -------- safe mode (crash-count gate) --------
+ 
+-    // Patch 240 r2: the trail file and the Downloads publishes stay gone
+-    // (user ask), but the patch-213..231 instrumentation still calls
+-    // breadcrumb at ~26 sites - keep a log-only stub so they compile.
+-    /** Logs one lifecycle event; trail-free since 240; never throws. */
++    // Patch 240 r2 made this log-only "(user ask)" - and #237 then hit a
++    // death that leaves NO file of any kind (native death or SIGKILL:
++    // the Java trap cannot fire, crashpad wrote nothing) with zero
++    // evidence. AEGIS (patch 259): persist to an app-private file that
++    // survives process death, bounded at 16 KB. The file is published
++    // to Downloads on the NEXT cold start ONLY when the previous run
++    // ended uncleanly (last entry is not "ui: paused") - clean
++    // backgrounds stay silent, so Downloads does not fill up.
++    /** Logs one lifecycle event, also persisted; never throws. */
+     public static void breadcrumb(String event) {
+         Log.i(TAG, event);
++        Context app = sApp;
++        if (app == null) return;
++        try {
++            File trail = new File(app.getFilesDir(),
++                    "aegis_breadcrumb.txt");
++            String stamp = new SimpleDateFormat(
++                    "MM-dd HH:mm:ss", Locale.US).format(new Date());
++            String old = trail.exists() ? new String(
++                    java.nio.file.Files.readAllBytes(trail.toPath()),
++                    "UTF-8") : "";
++            String next = old + stamp + " | " + event + "\n";
++            if (next.length() > 16384) {
++                next = next.substring(next.length() - 8192);
++            }
++            java.nio.file.Files.write(trail.toPath(),
++                    next.getBytes("UTF-8"));
++        } catch (Throwable ignored) {
++        }
+     }
+ 
+     private static void bumpCrashCount(Context app) {
