@@ -1,0 +1,54 @@
+# 262 - fix: finishPush missing versions param + renamed refs (2026-12-23)
+# APK #240 died at chrome_java compile (semantic pass, unmasked by
+# 261's syntax fix):
+#   AegisPasswordSync.java:854  cannot find symbol: variable local
+#   AegisPasswordSync.java:863  cannot find symbol: variable versions
+# 260 extracted the push+persist tail into finishPush, renaming the
+# snapshot map to snapshotSource and dropping the versions map from the
+# signature - the body still referenced both old names. 262 restores
+# the parameter and both call sites. Same round: java_sanity grows a
+# per-method scope check (every lowercase identifier used inside a
+# method must be declared in it, a field, or an enclosing region), so
+# the "cannot find symbol: variable X" class now fails locally.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -793,15 +793,17 @@
+                     VANISH_CONFIRM_DELAY_MS);
+             return;
+         }
+-        finishPush(callback, changes, local, last, deferredKeys,
+-                inserted, updated, removed, passkeyPulled, "");
++        finishPush(callback, changes, local, versions, last,
++                deferredKeys, inserted, updated, removed,
++                passkeyPulled, "");
+     }
+ 
+     /** AEGIS (patch 260): the push + persist tail shared by pushDiff
+      *  and verifyVanishAndPush. suffix appends to the summary. */
+     private void finishPush(@Nullable Callback callback,
+             List<AegisSyncClient.Change> changes,
+-            Map<String, String> snapshotSource, JSONObject last,
++            Map<String, String> snapshotSource,
++            Map<String, Long> versions, JSONObject last,
+             List<String> deferredKeys,
+             int inserted, int updated, int removed, int passkeyPulled,
+             String suffix) {
+@@ -851,7 +853,7 @@
+         // value so the diff state stays coherent - the next verified
+         // cycle re-diffs them instead of re-pushing phantom adds.
+         for (String dk : deferredKeys) {
+-            if (local.containsKey(dk)) continue;
++            if (snapshotSource.containsKey(dk)) continue;
+             String oldVal = last.optString(dk);
+             if (oldVal.isEmpty()) continue;
+             if (!first) snap.append(',');
+@@ -930,7 +932,8 @@
+             versions.put(key, base + 1);
+             verified++;
+         }
+-        finishPush(callback, changes, confirmed, last, deferredKeys,
++        finishPush(callback, changes, confirmed, versions, last,
++                deferredKeys,
+                 inserted, updated, removed, passkeyPulled,
+                 verified > 0
+                         ? "; " + verified + " deletes verified by re-scan"
