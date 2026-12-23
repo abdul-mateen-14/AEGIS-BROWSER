@@ -105,6 +105,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-23 ~14:3xZ - APK #239 失败定案 + 261 @ 289585d，#240 派发：**
+- **#239 失败真因**：260 的 pushDiff 汇总语句加了 "+ suffix" 却残留一个右括号 ->
+  javac `AegisPasswordSync.java:871 ';' expected`（CI 日志逐字定案）。261 一字符修复。
+- **sanity 门禁重写（事故同轮）**：旧检查器固定 4 文件清单**根本没查
+  AegisPasswordSync.java**；新扫描器动态覆盖全部补丁触碰文件 + aegis 全树、五态
+  （普通/字符串/字符/行注释/块注释）+ Java 文本块 + C++ 原始串、括号栈带行号；
+  4 个 stock .cc 的扫描器盲区按基线放行（#238 完整编译证明可编译），只拦新增问题。
+- **OSCrypt 洗清（根因排查实质进展）**：上游 156 browser_process_impl.cc 中 Android
+  唯一 key provider 是 PosixKeyProvider，其实现为**硬编码 v10 常量密钥**
+  （kV10Key, kAES128CBC）——密钥跨会话恒定可解，"重启后行丢失"不是 OSCrypt 密钥轮换。
+  嫌疑收窄：写入未提交（WAL/被杀时序）、写路径本身、设备侧清理。259 恢复 + 260
+  verified tombstones 仍是现行有效修复。
+- **陈旧上下文处置**：本轮早前待办（reload-on-restart 移除、diff 25→31、Linux 失败
+  日志）产自被回收的 #76 时代快照（54 补丁旧架构，现行 main 无此代码）；Linux 车道
+  最新 run #89 = success @ 609f499，无失败可查。均不适用，未执行。
+- #240 编译中 @ 289585d（preflight 184/184、sanity PASS、include lint OK）。
 **UPDATE Dec-23 ~12:5xZ - 用户视频定案三项，260 @ 97d3d83，APK #239 派发：**
 - **视频时间线（r238 在 Downloads 可见 = 用户已是 #238 构建）**：00:07 商店空 → 00:16
   恢复出 1 行（**259 恢复路径工作正常**，但服务器只剩 1 条）；同步行 "0 uploaded"；
