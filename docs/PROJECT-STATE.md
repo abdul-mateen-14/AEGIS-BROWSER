@@ -105,6 +105,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-23 ~15:1xZ - APK #240 定案 + 262 @ 6f1e10f，#241 派发：**
+- **#240 失败真因**：javac 语义层 `cannot find symbol`（AegisPasswordSync.java:854 `local`、
+  :863 `versions`）——260 把 pushDiff 收尾抽成 finishPush 时快照映射改名 snapshotSource
+  且漏传 versions 参数，函数体仍引用旧名。**#239 的语法错误掩盖了它们**（javac 解析
+  失败即停，不做语义分析）。262：恢复 `Map<String, Long> versions` 参数 + 两个调用点。
+- **作用域门禁上线并对照真值验证**：java_sanity 新增 aegis java 逐方法未声明变量检查；
+  修复前它精确报出 854/863（与 CI javac 输出逐行一致）；零误报需覆盖：深度 1 字段、
+  extends 继承链、匿名类闭包捕获、多声明符 `float cx=.., cy=..`、多维 `int[][]`、
+  多类型 catch、方法引用 `this::x`、包前缀（java./android./org.）。占有量词 `\w*+`
+  禁回溯（`prefs(` 退化成 `pref`、`if (` 退化成 `i` 的教训）。
+- **沙箱回收第二次复现**：本地仓库又回到 #76 时代快照（54 补丁）；任何工作前必须
+  `git fetch && git reset --hard origin/main`。
+- #241 编译中 @ 6f1e10f（preflight 185/185、sanity PASS、include lint OK）。
 **UPDATE Dec-23 ~14:3xZ - APK #239 失败定案 + 261 @ 289585d，#240 派发：**
 - **#239 失败真因**：260 的 pushDiff 汇总语句加了 "+ suffix" 却残留一个右括号 ->
   javac `AegisPasswordSync.java:871 ';' expected`（CI 日志逐字定案）。261 一字符修复。
