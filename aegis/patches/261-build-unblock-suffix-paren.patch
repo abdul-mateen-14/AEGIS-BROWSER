@@ -1,0 +1,18 @@
+# 261 - fix: build unblock, 260 javac syntax error (2026-12-23)
+# APK #239 failed at chrome_java compile:
+#   AegisPasswordSync.java:871: error: ';' expected
+# The 260 summary statement gained "+ suffix" but kept a stray ')'
+# after "side not verified yet)". One character removed. java_sanity is
+# rewritten in the same round to check EVERY patch-touched file with a
+# paren stack, so this class can no longer reach the runner.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -868,7 +868,7 @@
+                 + " deleted, " + pushed + " uploaded"
+                 + (deferredKeys.isEmpty() ? ""
+                         : "; " + deferredKeys.size() + " deletes deferred"
+-                          + " (side not verified yet)") + suffix);
++                          + " (side not verified yet)") + suffix;
+         finishCycle(callback, true, summary);
+     }
+ 
