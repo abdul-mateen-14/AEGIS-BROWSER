@@ -1,0 +1,275 @@
+# 260 - fix: verified tombstones + evidence fixes (2026-12-23)
+# User video (APK #238) pinned the timeline: store empty after restart,
+# the 259 restore brought back exactly ONE row (the server only HAS one
+# - sync row "0 uploaded"), toggle ON + Home, then a system "App Error"
+# crash notification seconds later, and NO evidence file in Downloads.
+# - "Saving only one and deleting old": pushDiff tombstoned PROVEN
+#   vanishes immediately; a partial store read passes pwProven, so
+#   save-triggered cycles deleted rows that were merely still loading -
+#   the server copy shrank row by row until one entry survived. Now
+#   password vanishes are SUSPECTS: a re-scan 5 s later must still miss
+#   them before a tombstone is pushed (verifyVanishAndPush, executor).
+#   Vault keys keep immediate tombstones (atomic file I/O).
+# - 259's dedupe removed same-site same-username rows, which are
+#   legitimate separate entries (Chrome keeps both). Removed.
+# - The crash fired AFTER Home, so the trail ended "ui: paused" and the
+#   259 clean-end rule suppressed the publish ("no crash file"). Publish
+#   also when the run used the passkey experiment (any "webauthn:"
+#   breadcrumb); plain browsing stays silent (240 ask respected).
+# - The drain loop no longer evaluates JS while the activity is
+#   unfocused - the backgrounded 350 ms JS churn matches the video's
+#   Home-then-die window and is pointless anyway.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -75,6 +75,9 @@
+     private static final String STATUS_MS_KEY = "aegis_pw_sync_status_ms";
+     private static final long TICK_MS = 10 * 60 * 1000;
+     private static final long FIRST_TICK_MS = 20 * 1000;
++    // AEGIS (patch 260): delay before a proven password vanish may
++    // tombstone - the re-scan must still miss it (see pushDiff).
++    private static final long VANISH_CONFIRM_DELAY_MS = 5000;
+     // AEGIS (patch 259): the first cycle used to wait the full TICK_MS -
+     // 10 minutes after start - so even a healthy store sat 10 minutes
+     // before its first sync attempt. 20 s now; the tick itself keeps
+@@ -257,7 +260,12 @@
+             current = null;
+         }
+         if (current != null && !current.isEmpty()) {
+-            dedupePasswords(current);
++            // AEGIS (patch 260): no dedupe any more. It removed
++            // same-site same-username rows, which are LEGITIMATE
++            // separate entries (a second saved password for the same
++            // account; Chrome keeps both) - the video's "deleting old"
++            // companion. Store rows are only removed by the user or a
++            // VERIFIED server tombstone now.
+             return;                                  // store alive
+         }
+         if (mRestoreWaits < 4) {
+@@ -270,34 +278,6 @@
+     }
+ 
+     /**
+-     * AEGIS (patch 259): the 258 rehydrate's late-load race could
+-     * leave doubled rows (inserts queued behind the async load that
+-     * also carried the originals). Remove every row beyond the first
+-     * per url|username - same-site-different-username pairs are kept.
+-     */
+-    private void dedupePasswords(List<PasswordStoreCredential> current) {
+-        java.util.Set<String> seen = new java.util.HashSet<>();
+-        int removed = 0;
+-        try {
+-            for (PasswordStoreCredential cred : current) {
+-                String key = cred.getUrl().getSpec() + "|"
+-                        + cred.getUsername();
+-                if (!seen.add(key)) {
+-                    mBridge.removePasswordCredential(cred);
+-                    removed++;
+-                }
+-            }
+-        } catch (RuntimeException dedupeError) {
+-            android.util.Log.e("AegisStoreWrite",
+-                    "dedupe failed", dedupeError);
+-        }
+-        if (removed > 0) {
+-            writeStatus(true, "Removed " + removed
+-                    + " duplicate password rows");
+-        }
+-    }
+-
+-    /**
+      * AEGIS (patch 229): late store acquisition. The last-used profile is
+      * not always loaded when the start hooks fire, so a failed attempt
+      * must not be permanent: every tick and every sync entry retries
+@@ -758,6 +738,8 @@
+         }
+         JSONArray names = last.names();
+         java.util.List<String> deferredKeys = new ArrayList<>();
++        // AEGIS (patch 260): proven password vanishes pending re-scan.
++        java.util.List<String> suspectVanish = new ArrayList<>();
+         if (names != null) {
+             for (int i = 0; i < names.length(); i++) {
+                 String key = names.optString(i);
+@@ -777,14 +759,52 @@
+                 // Patch 228 fix: the item vanished locally - push a
+                 // tombstone so the deletion reaches every device (patch
+                 // 183 never did, so deleted passwords resurrected).
+-                String type = key.startsWith(AegisPwVault.KEY_PREFIX)
+-                        ? AegisPwVault.SYNC_TYPE : "password";
++                // AEGIS (patch 260): a PROVEN password vanish no longer
++                // tombstones immediately. A PARTIAL store read (some
++                // rows present, the rest still loading) passes pwProven,
++                // and the diff then deleted rows that were merely late -
++                // the APK #238 video's "saving only one and deleting
++                // old": every save-triggered cycle missed older rows in
++                // its scan and tombstoned them server-side until one
++                // entry survived. Password vanishes now collect as
++                // suspects; a re-scan 5 s later (verifyVanishAndPush)
++                // must STILL miss them before any tombstone is pushed.
++                // Vault keys keep the immediate tombstone (file-backed,
++                // atomic - no partial reads).
++                if (!key.startsWith(AegisPwVault.KEY_PREFIX)) {
++                    suspectVanish.add(key);
++                    continue;
++                }
++                String type = AegisPwVault.SYNC_TYPE;
+                 long base = versions.containsKey(key)
+                         ? versions.get(key) : 0L;
+                 changes.add(AegisSyncClient.Change.deletion(type, key, base));
+                 versions.put(key, base + 1);
+             }
+         }
++        // AEGIS (patch 260): unverified vanishes hold the whole push -
++        // nothing tombstones before the re-scan confirms them.
++        if (!suspectVanish.isEmpty()) {
++            mHandler.postDelayed(() -> mExecutor.execute(() ->
++                    verifyVanishAndPush(callback, local, versions,
++                            storeReady, pwProven, vaultProven, inserted,
++                            updated, removed, passkeyPulled,
++                            deferredKeys, suspectVanish)),
++                    VANISH_CONFIRM_DELAY_MS);
++            return;
++        }
++        finishPush(callback, changes, local, last, deferredKeys,
++                inserted, updated, removed, passkeyPulled, "");
++    }
++
++    /** AEGIS (patch 260): the push + persist tail shared by pushDiff
++     *  and verifyVanishAndPush. suffix appends to the summary. */
++    private void finishPush(@Nullable Callback callback,
++            List<AegisSyncClient.Change> changes,
++            Map<String, String> snapshotSource, JSONObject last,
++            List<String> deferredKeys,
++            int inserted, int updated, int removed, int passkeyPulled,
++            String suffix) {
+         if (!changes.isEmpty()) {
+             try {
+                 idManager().syncClient().push(changes);
+@@ -821,7 +841,7 @@
+         // Success: persist the pushed snapshot and the confirmed versions.
+         StringBuilder snap = new StringBuilder("{");
+         boolean first = true;
+-        for (Map.Entry<String, String> e : local.entrySet()) {
++        for (Map.Entry<String, String> e : snapshotSource.entrySet()) {
+             if (!first) snap.append(',');
+             first = false;
+             snap.append(JSONObject.quote(e.getKey())).append(':')
+@@ -848,11 +868,76 @@
+                 + " deleted, " + pushed + " uploaded"
+                 + (deferredKeys.isEmpty() ? ""
+                         : "; " + deferredKeys.size() + " deletes deferred"
+-                          + " (side not verified yet)");
++                          + " (side not verified yet)") + suffix);
+         finishCycle(callback, true, summary);
+     }
+ 
+     /**
++     * AEGIS (patch 260): the vanish verification pass, on the executor
++     * VANISH_CONFIRM_DELAY_MS after the diff. A re-scan rebuilds the
++     * confirmed local state: rows that re-appeared are dropped (no
++     * tombstone), rows still missing are deleted for real, and rows
++     * the first scan missed become value-change pushes instead of
++     * silently vanishing. Stopping the engine mid-verify cancels
++     * without deleting anything.
++     */
++    private void verifyVanishAndPush(@Nullable Callback callback,
++            Map<String, String> local, Map<String, Long> versions,
++            boolean storeReady, boolean pwProven, boolean vaultProven,
++            int inserted, int updated, int removed, int passkeyPulled,
++            List<String> deferredKeys, List<String> suspectVanish) {
++        if (!mStarted || mBridge == null) {
++            finishCycle(callback, false,
++                    "Sync stopped during delete verification");
++            return;
++        }
++        List<PasswordStoreCredential> again;
++        try {
++            again = snapshotStore(mBridge);          // executor thread
++        } catch (RuntimeException storeError) {
++            again = null;
++        }
++        Map<String, String> confirmed = (again == null)
++                ? local : buildLocal(again);
++        JSONObject last;
++        try {
++            last = new JSONObject(prefs().getString(SNAPSHOT_KEY, "{}"));
++        } catch (Exception badSnapshot) {
++            last = new JSONObject();
++        }
++        List<AegisSyncClient.Change> changes = new ArrayList<>();
++        for (Map.Entry<String, String> e : confirmed.entrySet()) {
++            if (e.getValue().equals(last.optString(e.getKey()))) continue;
++            String type = e.getKey().startsWith(AegisPwVault.KEY_PREFIX)
++                    ? AegisPwVault.SYNC_TYPE : "password";
++            long base = versions.containsKey(e.getKey())
++                    ? versions.get(e.getKey()) : 0L;
++            try {
++                changes.add(new AegisSyncClient.Change(type, e.getKey(),
++                        base, false, new JSONObject(e.getValue())));
++                versions.put(e.getKey(), base + 1);
++            } catch (Exception payloadError) {
++                // skip one item rather than fail the cycle
++            }
++        }
++        int verified = 0;
++        for (String key : suspectVanish) {
++            if (confirmed.containsKey(key)) continue;  // re-appeared
++            long base = versions.containsKey(key)
++                    ? versions.get(key) : 0L;
++            changes.add(AegisSyncClient.Change.deletion(
++                    "password", key, base));
++            versions.put(key, base + 1);
++            verified++;
++        }
++        finishPush(callback, changes, confirmed, last, deferredKeys,
++                inserted, updated, removed, passkeyPulled,
++                verified > 0
++                        ? "; " + verified + " deletes verified by re-scan"
++                        : "; vanishes re-verified - none deleted");
++    }
++
++    /**
+      * AEGIS (patch 228): the server rejected a base version. Reset the
+      * cursor and the version map so the next cycle re-pulls everything
+      * with current server versions, applies it (idempotent - the store
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -60,8 +60,16 @@
+                 String previous = new String(
+                         java.nio.file.Files.readAllBytes(trail.toPath()),
+                         "UTF-8");
++                // AEGIS (patch 260): the #238 video's crash fired AFTER
++                // the user pressed Home - the trail ends "ui: paused"
++                // and the clean-end rule suppressed the publish ("no
++                // crash file still failing"). Publish whenever the run
++                // used the passkey experiment (any "webauthn:"
++                // breadcrumb), even if it ended paused; sessions that
++                // never armed it still publish nothing.
+                 if (!previous.isEmpty()
+-                        && !previous.endsWith("ui: paused\n")) {
++                        && (!previous.endsWith("ui: paused\n")
++                                || previous.contains("webauthn:"))) {
+                     writeToDownloads(app, previous,
+                             "aegis-steps-" + System.currentTimeMillis()
+                                     + ".txt");
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -332,6 +332,19 @@
+                     GURL url = tab.getUrl();
+                     String now = url == null ? "" : url.getSpec();
+                     if (!now.equals(spec)) return; // navigated away
++                    // AEGIS (patch 260): no JS churn in the background -
++                    // the #238 video's crash fired seconds after the
++                    // user pressed Home with this loop still ticking
++                    // every 350 ms. Skip the tick while the activity is
++                    // unfocused (also covers open dialogs); the loop
++                    // resumes when focus returns.
++                    if (sActivity == null
++                            || !sActivity.hasWindowFocus()) {
++                        if (sHandler != null) {
++                            sHandler.postDelayed(this, DRAIN_INTERVAL_MS);
++                        }
++                        return;
++                    }
+                     wc.evaluateJavaScript(DRAIN_JS,
+                             (JavaScriptCallback) result -> safeExec(
+                                     () -> handleDrained(
