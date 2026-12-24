@@ -105,6 +105,12 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-23 ~22:3xZ - #241 = cap（78% 入 bank），#242 续跑派发：**
+- #241 success 但未 release = `BUILD_REASON: cap`：预算耗尽时优雅 SIGINT，ninja 停在
+  **41593/53310（~78%）**，树入 bank；21-25 步（签名/APK artifact/R8 mapping/draft
+  release）按设计只在完整出包后执行。cap 不是失败。
+- #242 @ 5bc74be（树内容同 6f1e10f，仅本台账变更）已派发续跑；剩余 ~11.7k ninja 步，
+  单预算可能仍不够 → 若再 cap，#243 收尾出包。出包后 release 流程自动执行。
 **UPDATE Dec-23 ~15:1xZ - APK #240 定案 + 262 @ 6f1e10f，#241 派发：**
 - **#240 失败真因**：javac 语义层 `cannot find symbol`（AegisPasswordSync.java:854 `local`、
   :863 `versions`）——260 把 pushDiff 收尾抽成 finishPush 时快照映射改名 snapshotSource
