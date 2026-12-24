@@ -1,0 +1,86 @@
+# 264 - fix: passkey toggle crashes the app (capture-only mode)
+# The 249 control experiment proved the native WebAuthn stack kills
+# the process (no Java trace); r262 still crashed with the toggle on.
+# 264: drained requests are recorded to the 263 evidence writers and
+# the page promise rejects with an honest message; the native call
+# sites stay referenced behind NATIVE_PATH_ENABLED for one-flip
+# re-enablement once the captures identify the native bug.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -151,6 +151,14 @@
+     // activity. Session-scoped and NEVER persisted (the 252 crash-loop
+     // safety holds: a process start resets it to off).
+     private static volatile boolean sArmed;
++    // AEGIS (patch 264): the 249 control experiment pinned the toggle
++    // deaths on the native WebAuthn stack - process death, no Java
++    // trace, and the r262 device lost every dump to the Downloads
++    // insert bug (fixed in 263). Until that stack is fixed with real
++    // captures in hand, drained requests are RECORDED and the page
++    // promise is rejected cleanly; the native call sites stay
++    // referenced below so one rebuild flips them back on.
++    static final boolean NATIVE_PATH_ENABLED = false;
+     /** spec -> last injection millis (patch 255). A re-entry to the
+      *  same URL loads a FRESH document without the polyfill, which the
+      *  246 once-per-URL set never re-injected - a second silent dead
+@@ -201,8 +209,9 @@
+         sArmed = arm;
+         try {
+             android.widget.Toast.makeText(context,
+-                    arm ? "Passkey experiment armed - return to the"
+-                            + " browser and open an Aegis site"
++                    arm ? "Passkey experiment armed in CAPTURE mode -"
++                            + " requests are recorded, the native stack"
++                            + " stays off while the crash is fixed"
+                             : "Passkey experiment off",
+                     android.widget.Toast.LENGTH_LONG).show();
+         } catch (Throwable ignored) {
+@@ -399,7 +408,9 @@
+                         + "://" + host
+                         + (u.getPort() > 0 ? ":" + u.getPort() : "");
+                 byte[] challenge = b64d(opts.optString("challenge"));
+-                if ("create".equals(kind)) {
++                if (!NATIVE_PATH_ENABLED) {
++                    captureOnly(tab, reqId, kind, rpId, origin, opts);
++                } else if ("create".equals(kind)) {
+                     handleCreate(tab, reqId, rpId, origin, opts, challenge);
+                 } else if ("get".equals(kind)) {
+                     handleGet(tab, reqId, rpId, origin, opts, challenge);
+@@ -410,6 +421,38 @@
+         }
+     }
+ 
++    /** AEGIS (patch 264): records the drained request to the private
++     *  dir and Downloads (the crash-trap writers, 263-fixed) and
++     *  rejects the page promise with an honest message. Never touches
++     *  the native stack, so a bad request can no longer kill the
++     *  process - the captures are the build material for the proper
++     *  native implementation. */
++    private static void captureOnly(Tab tab, String reqId, String kind,
++            String rpId, String origin, JSONObject opts) {
++        try {
++            JSONObject record = new JSONObject();
++            record.put("kind", kind);
++            record.put("rpId", rpId);
++            record.put("origin", origin);
++            record.put("opts", opts);
++            record.put("at", System.currentTimeMillis());
++            AegisCrashTrap.persistEvidence(record.toString(2),
++                    "aegis-passkey-capture-"
++                            + System.currentTimeMillis() + ".json");
++            toast("Passkey experiment: request captured"
++                    + " (native stack disabled)");
++        } catch (Throwable t) {
++            AegisCrashTrap.breadcrumb("captureOnly threw: " + t);
++        }
++        finish(tab, reqId, false,
++                b64u(("AEGIS passkey experiment captured this request;"
++                        + " the native passkey stack is off while a"
++                        + " crash is investigated")
++                                .getBytes(
++                                        java.nio.charset.StandardCharsets
++                                                .UTF_8)));
++    }
++
+     private static void handleCreate(Tab tab, String reqId, String rpId,
+             String origin, JSONObject opts, byte[] challenge) {
+         try {

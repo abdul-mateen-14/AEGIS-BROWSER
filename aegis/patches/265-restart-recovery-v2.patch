@@ -1,0 +1,65 @@
+# 265 - fix: restart recovery silent and invisible (2026-12-24)
+# r262 device report: "passwords recovery on restart needs
+# improvement". 259 gave up silently when the ID session was not ready
+# at T+15 s and never showed the outcome. 265: bounded session-ready
+# retries (8 x 10 s, the give-up lands in the status row), and the
+# restore-triggered cycle prefixes its summary with "Restore:" in the
+# prefs key the passwords page row reads.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -126,6 +126,10 @@
+     private boolean mEverNonEmptyPassword;
+     // AEGIS (patch 259): bounded wait counter for restoreFromServer.
+     private int mRestoreWaits;
++    // AEGIS (patch 265): true between the cursor reset and the
++    // finishCycle of the restore-triggered sync - prefixes the summary
++    // the passwords page row shows, so a restart recovery is visible.
++    private boolean mRestoreArmed;
+     private boolean mEverNonEmptyVault;
+     private int mConflictRetries;
+     private @Nullable Runnable mTick;
+@@ -239,6 +243,21 @@
+             }
+             return;
+         }
++        // AEGIS (patch 265): the 259 flow silently gave up when the
++        // ID session was still connecting at T+15 s - the r262 device
++        // report ("recovery on restart needs improvement"). Wait for
++        // the session like the cycle-running path does, bounded, and
++        // record the give-up in the status the page row reads.
++        if (!sessionReady()) {
++            if (mRestoreWaits < 8) {
++                mRestoreWaits++;
++                mHandler.postDelayed(this::restoreFromServer, 10000);
++            } else {
++                noteSkip("Restore skipped - Aegis ID session"
++                        + " never became ready");
++            }
++            return;
++        }
+         JSONObject last;
+         try {
+             last = new JSONObject(prefs().getString(SNAPSHOT_KEY, "{}"));
+@@ -274,6 +293,7 @@
+             return;
+         }
+         prefs().edit().putLong(CURSOR_KEY, 0L).apply();
++        mRestoreArmed = true;
+         mHandler.post(() -> syncNowInternal(null));
+     }
+ 
+@@ -381,6 +401,14 @@
+         mCycleRunning = false;
+         boolean rerun = mDirty;
+         mDirty = false;
++        // AEGIS (patch 265): a restore-triggered cycle announces
++        // itself in the row the user watches (the r262 report -
++        // recoveries were invisible; also clears a stale flag if the
++        // restore cycle failed so the next one reads clean).
++        if (mRestoreArmed) {
++            mRestoreArmed = false;
++            if (ok) summary = "Restore: " + summary;
++        }
+         // AEGIS (patch 234): every outcome lands in prefs.
+         writeStatus(ok, summary);
+         if (callback != null) {

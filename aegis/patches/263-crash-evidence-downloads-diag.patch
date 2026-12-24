@@ -1,0 +1,327 @@
+# 263 - fix: crash evidence never reached the file manager (2026-12-24)
+# r262 device report: "still crashing the app and no files to share,
+# no crash log, nothing in the mobile file manager". Root cause: the
+# MediaStore.Downloads inserts lacked RELATIVE_PATH (required on
+# Android 10+) - the insert threw and catch(Throwable) swallowed every
+# crash file, including the patch-251 native minidump harvest.
+# 263: RELATIVE_PATH Download/Aegis (+ bare retry, pre-Q direct-file
+# fallback, no IS_PENDING), canonical aegis-last-crash.txt, and a
+# "Diagnostics & crash reports" row on the passwords page with
+# share/copy - evidence no longer depends on a file manager.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -182,6 +182,7 @@
+         writeToDownloads(app, text,
+                 "aegis-crash-" + System.currentTimeMillis() + ".txt");
+         writePrivate(app, text);
++        writePrivateNamed(app, text, "aegis-last-crash.txt");
+     }
+ 
+     // -------- safe mode (crash-count gate) --------
+@@ -250,6 +251,81 @@
+     /** After SAFE_MODE_THRESHOLD crashes the Aegis UI stays off and
+      *  stock Chrome navigation is restored, until a clean minute.
+      */
++    /** AEGIS (patch 263): in-app evidence - the r262 device could
++     *  not reach any crash file through a file manager (the Downloads
++     *  insert bug), so the passwords page now shows the last report
++     *  and shares it with no permissions at all. */
++    public static String diagnosticsSummary(Context app) {
++        StringBuilder sb = new StringBuilder();
++        int crashes = crashCount(app);
++        sb.append("Trapped java crashes this install: ")
++                .append(crashes).append('\n');
++        File last = new File(app.getFilesDir(), "aegis-last-crash.txt");
++        if (last.exists()) {
++            sb.append("Last crash: ")
++                    .append(new java.util.Date(last.lastModified()))
++                    .append('\n');
++        }
++        int dumps = 0;
++        File dataDir = new File(app.getApplicationInfo().dataDir);
++        java.util.List<File> found = new java.util.ArrayList<>();
++        for (File root : new File[] {
++                new File(dataDir, "app_crashpad"),
++                new File(dataDir, "Crashpad"),
++                new File(app.getFilesDir(), "Crashpad")}) {
++            collectDumps(root, 0, found);
++        }
++        File marker = new File(app.getFilesDir(), "aegis-harvested.txt");
++        java.util.Set<String> seen = new java.util.HashSet<>();
++        try {
++            if (marker.exists()) {
++                for (String line : new String(java.nio.file.Files
++                        .readAllBytes(marker.toPath()), "UTF-8")
++                        .split("\n")) {
++                    seen.add(line);
++                }
++            }
++        } catch (Throwable t) {
++            // best-effort count only
++        }
++        for (File d : found) {
++            if (!seen.contains(d.getName() + ":" + d.length())) dumps++;
++        }
++        sb.append("Native minidumps pending harvest: ")
++                .append(dumps).append('\n');
++        sb.append("\n---- last crash report ----\n");
++        try {
++            if (last.exists()) {
++                byte[] all =
++                        java.nio.file.Files.readAllBytes(last.toPath());
++                String text = new String(all, "UTF-8");
++                if (text.length() > 6000) {
++                    text = text.substring(text.length() - 6000);
++                }
++                sb.append(text);
++            } else {
++                sb.append("(no trapped crash recorded)");
++            }
++        } catch (Throwable t) {
++            sb.append("(unreadable: ").append(t).append(')');
++        }
++        return sb.toString();
++    }
++
++    /** AEGIS (patch 263): evidence writer for other layers (passkey
++     *  captures) - private copy always, Downloads via the fixed
++     *  patch-263 path. Never throws. */
++    public static void persistEvidence(String text, String name) {
++        Context app = sApp;
++        if (app == null) return;
++        try {
++            writePrivateNamed(app, text, name);
++            writeToDownloads(app, text, name);
++        } catch (Throwable t) {
++            Log.e(TAG, "persist evidence failed", t);
++        }
++    }
++
+     public static boolean safeMode() {
+         try {
+             Context app = sApp;
+@@ -286,13 +362,9 @@
+             Context app, String text, String name) {
+         OutputStream os = null;
+         try {
+-            ContentValues cv = new ContentValues();
+-            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+-            cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+-            Uri uri =
+-                    app.getContentResolver().insert(
+-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++            Uri uri = insertDownload(app, name, "text/plain");
+             if (uri == null) {
++                legacyDownload(app, name, text.getBytes("UTF-8"));
+                 return;
+             }
+             os = app.getContentResolver().openOutputStream(uri);
+@@ -310,12 +382,77 @@
+         }
+     }
+ 
++    /** AEGIS (patch 263): Android 10+ REQUIRES RELATIVE_PATH on the
++     *  Downloads collection - the bare inserts above threw and the
++     *  catch swallowed every crash file (the r262 device report:
++     *  "nothing in the file manager"). Path-prefixed insert first,
++     *  bare retry for OEM quirks. No IS_PENDING: a crash mid-write
++     *  must still leave a visible file. */
++    private static Uri insertDownload(
++            Context app, String name, String mime) {
++        try {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                ContentValues cv = new ContentValues();
++                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
++                cv.put(MediaStore.Downloads.MIME_TYPE, mime);
++                cv.put(MediaStore.Downloads.RELATIVE_PATH,
++                        android.os.Environment.DIRECTORY_DOWNLOADS
++                                + "/Aegis");
++                Uri uri =
++                        app.getContentResolver().insert(
++                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                                cv);
++                if (uri != null) return uri;
++                cv.remove(MediaStore.Downloads.RELATIVE_PATH);
++                return app.getContentResolver().insert(
++                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++            }
++        } catch (Throwable t) {
++            Log.e(TAG, "downloads insert failed", t);
++        }
++        return null;
++    }
++
++    /** Pre-Q fallback (and Q+ last resort): direct file in the public
++     *  Downloads directory; fails without legacy storage permission -
++     *  the private copy always survives regardless. */
++    private static void legacyDownload(
++            Context app, String name, byte[] blob) {
++        FileOutputStream fos = null;
++        try {
++            File dir = new File(
++                    android.os.Environment
++                            .getExternalStoragePublicDirectory(
++                                    android.os.Environment
++                                            .DIRECTORY_DOWNLOADS),
++                    "Aegis");
++            if (!dir.exists()) dir.mkdirs();
++            fos = new FileOutputStream(new File(dir, name));
++            fos.write(blob);
++            fos.flush();
++        } catch (Throwable t) {
++            Log.e(TAG, "legacy downloads write failed", t);
++        } finally {
++            if (fos != null) {
++                try {
++                    fos.close();
++                } catch (Exception ignored) {
++                }
++            }
++        }
++    }
++
+     /** App-private backup copy (reachable via bugreport/debugging). */
+     private static void writePrivate(Context app, String text) {
++        writePrivateNamed(app, text,
++                "aegis-crash-" + System.currentTimeMillis() + ".txt");
++    }
++
++    private static void writePrivateNamed(
++            Context app, String text, String name) {
+         FileOutputStream fos = null;
+         try {
+-            File out = new File(app.getFilesDir(),
+-                    "aegis-crash-" + System.currentTimeMillis() + ".txt");
++            File out = new File(app.getFilesDir(), name);
+             fos = new FileOutputStream(out);
+             fos.write(text.getBytes("UTF-8"));
+             fos.flush();
+@@ -436,14 +573,10 @@
+             Context app, byte[] blob, String name) {
+         OutputStream os = null;
+         try {
+-            ContentValues cv = new ContentValues();
+-            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+-            cv.put(MediaStore.Downloads.MIME_TYPE,
++            Uri uri = insertDownload(app, name,
+                     "application/octet-stream");
+-            Uri uri =
+-                    app.getContentResolver().insert(
+-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+             if (uri == null) {
++                legacyDownload(app, name, blob);
+                 return;
+             }
+             os = app.getContentResolver().openOutputStream(uri);
+--- a/chrome/android/java/res/xml/aegis_passwords_preferences.xml
++++ b/chrome/android/java/res/xml/aegis_passwords_preferences.xml
+@@ -67,7 +67,11 @@
+             android:key="aegis_pw_import"
+             android:title="Import encrypted backup" />
+     </PreferenceCategory>
+-    <Preference
++        <Preference
++        android:key="aegis_pw_diag"
++        android:title="Diagnostics &amp; crash reports"
++        android:summary="Trapped crashes, native dumps and the last report - share from here, no file manager needed." />
++<Preference
+         android:key="aegis_pw_note"
+         android:selectable="false"
+         android:title="De-Googled by design"
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -97,6 +97,8 @@
+     private static final String PREF_EXPORT = "aegis_pw_export";
+     private static final String PREF_IMPORT = "aegis_pw_import";
+     private static final String PREF_NOTE = "aegis_pw_note";
++    // AEGIS (patch 263): crash evidence row - see showDiagnostics.
++    private static final String PREF_DIAG = "aegis_pw_diag";
+ 
+     private static final int REQUEST_EXPORT = 1831;
+     private static final int REQUEST_IMPORT = 1832;
+@@ -131,7 +133,7 @@
+         mVault = new AegisPwVault(requireContext());
+         mExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+         for (String key : new String[] {PREF_ADD, PREF_ADD_PASSKEY, PREF_SYNC,
+-                PREF_EXPORT, PREF_IMPORT}) {
++                PREF_EXPORT, PREF_IMPORT, PREF_DIAG}) {
+             Preference preference = findPreference(key);
+             if (preference != null) preference.setOnPreferenceClickListener(this);
+         }
+@@ -141,7 +143,7 @@
+         // below the passkey cards). Patch 245 adds the static engine row.
+         for (String key : new String[] {PREF_ADD, PREF_ADD_PASSKEY, PREF_SYNC,
+                 PREF_EXPORT, PREF_IMPORT, PREF_NOTE, PREF_ENGINE,
+-                PREF_EMPTY}) {
++                PREF_EMPTY, PREF_DIAG}) {
+             Preference preference = findPreference(key);
+             if (preference != null) {
+                 preference.setLayoutResource(R.layout.aegis_pw_row);
+@@ -933,10 +935,67 @@
+             exportBackup(context);
+         } else if (PREF_IMPORT.equals(key)) {
+             importBackup(context);
++        } else if (PREF_DIAG.equals(key)) {
++            showDiagnostics(context);
+         }
+         return true;
+     }
+ 
++    /** AEGIS (patch 263): crash evidence without a file manager -
++     *  the r262 Downloads insert bug left the device report with zero
++     *  files. Shows the trap summary and offers share/copy. */
++    private void showDiagnostics(Context context) {
++        String summary = AegisCrashTrap.diagnosticsSummary(context);
++        TextView view = new TextView(context);
++        int pad = dialogPadding(context);
++        view.setPadding(pad, pad, pad, pad);
++        view.setText(summary);
++        view.setTextIsSelectable(true);
++        view.setTextSize(13f);
++        android.widget.ScrollView scroll =
++                new android.widget.ScrollView(context);
++        scroll.addView(view);
++        new AlertDialog.Builder(context)
++                .setTitle("Diagnostics & crash reports")
++                .setView(scroll)
++                .setPositiveButton("Share",
++                        (d, w) -> shareDiagnostics(context, summary))
++                .setNeutralButton("Copy", (d, w) -> {
++                    try {
++                        android.content.ClipboardManager cm =
++                                (android.content.ClipboardManager)
++                                        context.getSystemService(
++                                                Context.CLIPBOARD_SERVICE);
++                        cm.setPrimaryClip(
++                                android.content.ClipData.newPlainText(
++                                        "AEGIS crash report", summary));
++                        Toast.makeText(context, "Copied",
++                                Toast.LENGTH_SHORT).show();
++                    } catch (Throwable t) {
++                        AegisCrashTrap.breadcrumb(
++                                "diag copy threw: " + t);
++                    }
++                })
++                .setNegativeButton("Close", null)
++                .show();
++    }
++
++    private void shareDiagnostics(Context context, String text) {
++        try {
++            android.content.Intent send =
++                    new android.content.Intent(
++                            android.content.Intent.ACTION_SEND);
++            send.setType("text/plain");
++            send.putExtra(android.content.Intent.EXTRA_SUBJECT,
++                    "AEGIS crash report");
++            send.putExtra(android.content.Intent.EXTRA_TEXT, text);
++            context.startActivity(android.content.Intent.createChooser(
++                    send, "Share crash report"));
++        } catch (Throwable t) {
++            AegisCrashTrap.breadcrumb("diag share threw: " + t);
++        }
++    }
++
+     // ---------------------------------------------------------- ui helpers
+ 
+     private LinearLayout dialogLayout(Context context) {
