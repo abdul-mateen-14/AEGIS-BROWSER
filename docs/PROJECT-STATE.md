@@ -105,6 +105,22 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-24 - r262 设备反馈三连修：263/264/265 @ 389bfce，#243 派发：**
+- 反馈：实验开关仍崩、重启恢复待改进、崩溃文件在文件管理器**完全看不到**。
+- **263 崩溃证据可达化**：writeToDownloads/Binary 的 MediaStore.Downloads 插入缺
+  RELATIVE_PATH（Android 10+ 必填）→ 插入抛异常被 catch(Throwable) 吞掉 → 包括 251
+  minidump 收割在内的一切崩溃文件从未到过 Downloads（"no crash log nothing" 的根子）。
+  修复：Download/Aegis 路径 + 裸插入重试 + pre-Q 直写回退 + 无 IS_PENDING（证据优先）；
+  另加 aegis-last-crash.txt 规范文件 + 密码页 "Diagnostics & crash reports" 行
+  （对话框 + 分享/复制，无需任何权限——不再依赖文件管理器）。
+- **264 开关转捕获模式**：249 对照实验早已证明开关死亡在 native WebAuthn 栈（进程级、
+  无 Java trace）。请求现记录到 263 证据通道 + 页面 promise 诚实拒绝；native 调用点保留
+  在 NATIVE_PATH_ENABLED=false 之后，捕获数据定位缺陷后一次翻转即可恢复。
+- **265 恢复增强**：259 在 T+15s session 未就绪时静默放弃且结果不可见 → 8×10s 有界
+  重试 + 放弃原因写入状态行 + 恢复周期摘要 "Restore:" 前缀（用户盯的那行可见）。
+- #242 完整出包（签名 + APK artifact + R8 mapping + draft release 全执行）✓。
+- #243 @ 389bfce 续跑（preflight 188/188、sanity PASS、include lint OK；bank 为 #241
+  的 78% 树 + 三个新补丁的定向失效重建）。
 **UPDATE Dec-23 ~22:3xZ - #241 = cap（78% 入 bank），#242 续跑派发：**
 - #241 success 但未 release = `BUILD_REASON: cap`：预算耗尽时优雅 SIGINT，ninja 停在
   **41593/53310（~78%）**，树入 bank；21-25 步（签名/APK artifact/R8 mapping/draft
