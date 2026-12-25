@@ -1,0 +1,21 @@
+# 268 - fix: duplicate local `all` in diagnosticsSummary (APK 245)
+# 267 added File[] all to the same method where 263 already declared
+# byte[] all for the crash-text read - javac "variable all is already
+# defined", APK #245 died at the chrome_java gate. The 267 local is
+# renamed to `entries`.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -295,10 +295,10 @@
+                 .append(dumps).append('\n');
+         // AEGIS (patch 267): passkey experiment evidence - the device
+         // can confirm arming and captures here, no file manager.
+-        File[] all = app.getFilesDir().listFiles();
++        File[] entries = app.getFilesDir().listFiles();
+         java.util.List<String> pk = new java.util.ArrayList<>();
+-        if (all != null) {
+-            for (File f : all) {
++        if (entries != null) {
++            for (File f : entries) {
+                 String fn = f.getName();
+                 if (fn.startsWith("aegis-passkey-")) {
+                     pk.add(fn + " (" + f.length() + " B)");
