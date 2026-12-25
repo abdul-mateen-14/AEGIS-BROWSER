@@ -105,6 +105,15 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-24b - #243 javac 硬错 → 266 修复 @ 推送，#244 派发：**
+- #243 在 chrome_java javac 闸门失败：265 在 finishCycle 重赋值 `summary` 参数，
+  而既有回调 lambda 捕获它——"local variables referenced from a lambda expression
+  must be final or effectively final"。错误树已 bank（step 20 success），无时间损失。
+- 266：rowSummary 新 final 局部变量重建行摘要，summary 不再被重赋值。189/189、
+  sanity PASS、lint OK。#244 从错误点续跑（javac 之后只剩 dex/R8/打包），单预算出包
+  概率高。
+- 教训：lambda 捕获变量禁止重赋值——本地 sanity 扫描器不查这条，靠 javac 才暴露；
+  263/264 已人工复核无同类问题。
 **UPDATE Dec-24 - r262 设备反馈三连修：263/264/265 @ 389bfce，#243 派发：**
 - 反馈：实验开关仍崩、重启恢复待改进、崩溃文件在文件管理器**完全看不到**。
 - **263 崩溃证据可达化**：writeToDownloads/Binary 的 MediaStore.Downloads 插入缺
