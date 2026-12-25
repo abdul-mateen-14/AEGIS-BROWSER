@@ -1,0 +1,35 @@
+# 266 - fix: lambda-final contract broken by 265 (APK 243 javac)
+# 265 reassigned the summary parameter inside finishCycle; the
+# pre-existing callback lambda captures it, so javac failed with
+# "local variables referenced from a lambda expression must be final
+# or effectively final" and #243 died at the chrome_java gate. The
+# summary is now rebuilt into a fresh final local (rowSummary);
+# summary itself is never reassigned.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -401,16 +401,16 @@
+         mCycleRunning = false;
+         boolean rerun = mDirty;
+         mDirty = false;
+-        // AEGIS (patch 265): a restore-triggered cycle announces
+-        // itself in the row the user watches (the r262 report -
+-        // recoveries were invisible; also clears a stale flag if the
+-        // restore cycle failed so the next one reads clean).
+-        if (mRestoreArmed) {
+-            mRestoreArmed = false;
+-            if (ok) summary = "Restore: " + summary;
+-        }
++        // AEGIS (patch 266): the 265 version reassigned the summary
++        // parameter - it feeds the callback lambda below and must stay
++        // effectively final (javac hard error, APK #243). The row
++        // summary is rebuilt into a fresh local instead.
++        final boolean restored = mRestoreArmed;
++        mRestoreArmed = false;
++        final String rowSummary = (restored && ok ? "Restore: " : "")
++                + summary;
+         // AEGIS (patch 234): every outcome lands in prefs.
+-        writeStatus(ok, summary);
++        writeStatus(ok, rowSummary);
+         if (callback != null) {
+             mHandler.post(() -> callback.onResult(ok, summary));
+         } else if (ok) {
