@@ -105,6 +105,15 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-25 - #245 javac 重复声明 → 268 @ 7d2e0f1，#246 派发：**
+- #245 在 chrome_java javac 死于单一错误：267 在 diagnosticsSummary 新加的
+  `File[] all` 与 263 同方法尾部读崩溃文本的 `byte[] all` 重名——"variable all
+  is already defined"。错误树已 bank（step 20 success），#244 之后的两轮都停在
+  javac 同一点，无时间损失。
+- 268：重命名为 `entries`。191/191、sanity PASS、lint OK。
+- 教训：sanity 扫描器查"未声明"不查"重名"；同方法内叠加补丁时变量命名要避开
+  既有局部（266 lambda-final + 268 duplicate 同类——javac 层缺陷两次靠 CI 抓出）。
+- #246 @ 7d2e0f1 续跑，从 javac 失败点恢复（仅剩 dex/R8/打包），单预算出包概率高。
 **UPDATE Dec-24c - #244 发布 r244；设备反馈复核 → 267 @ 推送，#245 派发：**
 - r244（263-266）已 PUBLISHED。设备：开关仍崩 → 残余崩溃源收敛到 polyfill 注入 +
   350ms drain 循环（264 只挡了 native 调用）。
