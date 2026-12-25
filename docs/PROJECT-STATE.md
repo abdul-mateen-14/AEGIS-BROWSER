@@ -105,6 +105,17 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-24c - #244 发布 r244；设备反馈复核 → 267 @ 推送，#245 派发：**
+- r244（263-266）已 PUBLISHED。设备：开关仍崩 → 残余崩溃源收敛到 polyfill 注入 +
+  350ms drain 循环（264 只挡了 native 调用）。
+- **267 捕获模式彻底惰性**：requestArm 时写一枚 arm 证据文件，之后零页面交互——
+  不注入、不 drain、无 observer、无任何 evaluateJavaScript。崩溃面归零。
+  诊断行（263）现列出 passkey 证据文件（arm 标记 + capture json）。
+- **同步单条语义验证通过（"1 password thing" 定案，无需修复）**：
+  apply 按 (url,username) 匹配 → 同对改密 = editPassword 原位更新（非删旧重建）；
+  push 逐 key diff（未变的 key 不推送）；本地消失走 260 嫌疑消失 + 5s 重扫确认
+  才可能推墓碑——#238"存一个删旧的"已在 260 修复，代码复核一致。
+- #245 @ 推送 续跑（190/190、sanity PASS、lint OK）。
 **UPDATE Dec-24b - #243 javac 硬错 → 266 修复 @ 推送，#244 派发：**
 - #243 在 chrome_java javac 闸门失败：265 在 finishCycle 重赋值 `summary` 参数，
   而既有回调 lambda 捕获它——"local variables referenced from a lambda expression
