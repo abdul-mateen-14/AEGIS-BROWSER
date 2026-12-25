@@ -1,0 +1,89 @@
+# 267 - passkey toggle fully inert in capture mode (r244 still crashed)
+# 264 stopped the native WebAuthn calls but left the polyfill
+# injection and the 350 ms drain loop running page JS - the r244
+# device still crashed on the toggle. Capture mode now touches
+# NOTHING: one evidence marker at arm time, then zero page
+# interaction (no JS, no observers, no poller). The diagnostics row
+# (263) lists passkey evidence files so the device can confirm arming
+# without a file manager. Sync single-item semantics verified clean
+# this turn (apply edits in place by (url,username); push is per-key;
+# vanishes held for the 260 re-scan).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -159,6 +159,10 @@
+     // promise is rejected cleanly; the native call sites stay
+     // referenced below so one rebuild flips them back on.
+     static final boolean NATIVE_PATH_ENABLED = false;
++    /** AEGIS (patch 267): one arm-marker per arming session (capture
++     *  mode never sets sActivity, so install's natural guard does not
++     *  exist; the marker is written once per arm, at request time). */
++    private static boolean sCaptureMarkerWritten;
+     /** spec -> last injection millis (patch 255). A re-entry to the
+      *  same URL loads a FRESH document without the polyfill, which the
+      *  246 once-per-URL set never re-injected - a second silent dead
+@@ -220,6 +224,28 @@
+             shutdown();
+             return;
+         }
++        // AEGIS (patch 267): capture mode records the arm request right
++        // here - the passwords page lives in SettingsActivity, the
++        // browser may never resume while the experiment is on, and
++        // (the r244 lesson) NOTHING else may run: no injection, no
++        // drain, no observers, no page JS of any kind.
++        if (!NATIVE_PATH_ENABLED) {
++            if (!sCaptureMarkerWritten) {
++                sCaptureMarkerWritten = true;
++                String stamp = new java.text.SimpleDateFormat(
++                        "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
++                        .format(new java.util.Date());
++                AegisCrashTrap.persistEvidence(
++                        "AEGIS passkey experiment armed"
++                        + "\nat: " + stamp
++                        + "\nmode: capture-only - no injection,"
++                        + " no drain, no native WebAuthn calls\n",
++                        "aegis-passkey-arm-"
++                                + System.currentTimeMillis() + ".txt");
++            }
++            AegisCrashTrap.breadcrumb("webauthn: armed (capture-only)");
++            return;
++        }
+         if (context instanceof ChromeTabbedActivity) {
+             install((ChromeTabbedActivity) context);
+         }
+@@ -245,6 +271,7 @@
+             sActivity = null;
+             sHandler = null;
+             sArmed = false;
++            sCaptureMarkerWritten = false;
+             sLastInjectAt.clear();
+             AegisCrashTrap.breadcrumb("webauthn: disarmed");
+         } catch (Throwable t) {
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -293,6 +293,26 @@
+         }
+         sb.append("Native minidumps pending harvest: ")
+                 .append(dumps).append('\n');
++        // AEGIS (patch 267): passkey experiment evidence - the device
++        // can confirm arming and captures here, no file manager.
++        File[] all = app.getFilesDir().listFiles();
++        java.util.List<String> pk = new java.util.ArrayList<>();
++        if (all != null) {
++            for (File f : all) {
++                String fn = f.getName();
++                if (fn.startsWith("aegis-passkey-")) {
++                    pk.add(fn + " (" + f.length() + " B)");
++                }
++            }
++        }
++        java.util.Collections.sort(pk);
++        int pkCount = pk.size();
++        sb.append("Passkey experiment files: ").append(pkCount)
++                .append('\n');
++        int from = Math.max(0, pkCount - 3);
++        for (String fn : pk.subList(from, pkCount)) {
++            sb.append("  ").append(fn).append('\n');
++        }
+         sb.append("\n---- last crash report ----\n");
+         try {
+             if (last.exists()) {
