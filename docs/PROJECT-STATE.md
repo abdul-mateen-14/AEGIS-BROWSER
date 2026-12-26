@@ -105,6 +105,18 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-25b - r246 反馈四连：269-272 @ 推送，#247 派发：**
+- r246（含 267）设备仍崩 → 根因定案：267 只挡了 requestArm，onBrowserResumed
+  → install() 照跑完整注入机器。**269**：门放进 install() 本体——捕获模式任何
+  调用方都不 arm，崩溃面归零。
+- 崩溃文件不可见：与崩溃源同根（native 死、crashpad 无产物，#237 先例）；
+  269 停崩后此问题随之消失；Diagnostics 行（密码页底部）始终可看。
+- **270**：收起态误触修——dispatchTouchEvent 只在展开态喂 dock 手势（收起后页面
+  上滑不再开 tab 网格）；dock 缩小 260×52 → 232×44、内胶囊 40→34、按钮 44→38。
+- **271**：验证域名仅名称显示（默认关，菜单面板带状态瓦片开关）：facebook/insta
+  等 dock 只显名称+既有对勾；点 dock 仍用完整 URL 进搜索。
+- **272**：tab 管理网格卡片左右滑关闭该 tab（长按仍拖拽排序、单击仍切换）。
+- 195/195、sanity PASS、lint OK。
 **UPDATE Dec-25 - #245 javac 重复声明 → 268 @ 7d2e0f1，#246 派发：**
 - #245 在 chrome_java javac 死于单一错误：267 在 diagnosticsSummary 新加的
   `File[] all` 与 263 同方法尾部读崩溃文本的 `byte[] all` 重名——"variable all
