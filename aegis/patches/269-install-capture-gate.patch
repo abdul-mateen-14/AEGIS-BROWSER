@@ -1,0 +1,26 @@
+# 269 - fix: install() runs the full arm body in capture mode (r246 crash)
+# 267 gated requestArm but not install(); onBrowserResumed reached the
+# full body (observers + polyfill injection + poller) on the next
+# browser resume while armed - the r246 device crashed on the toggle.
+# The NATIVE_PATH_ENABLED gate now lives inside install(): capture
+# mode arms nothing from any caller.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -176,6 +176,17 @@
+     /** Arms the bridge for this session (patch 252 settings switch).
+      *  Idempotent; fully guarded - arming must never kill the browser. */
+     public static void install(ChromeTabbedActivity activity) {
++        // AEGIS (patch 269): the r246 device still crashed on the
++        // toggle. 267 gated the requestArm path only - onBrowserResumed
++        // still reached the full install body (observers, polyfill
++        // injection, poller) on the next browser resume while armed.
++        // The gate now lives inside install() itself: capture mode
++        // arms NOTHING, from any caller.
++        if (!NATIVE_PATH_ENABLED) {
++            AegisCrashTrap.breadcrumb(
++                    "webauthn: install blocked (capture mode)");
++            return;
++        }
+         if (sActivity != null) return;
+         try {
+             sActivity = activity;

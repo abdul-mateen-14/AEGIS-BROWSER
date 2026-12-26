@@ -1,0 +1,143 @@
+# 271 - verified-domain name-only display (device request)
+# Optional mode, off by default, flipped from a state-aware menu-sheet
+# tile: on verified domains (facebook, instagram, ...) the dock shows
+# the friendly name with the existing verified tick; tapping the dock
+# still opens search with the full URL as usual.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -771,20 +771,33 @@
+         if (next == null || next.isEmpty()) {
+             next = getContext().getString(R.string.aegis_dock_search_hint);
+         }
+-        if (!next.equals(mLastBound)) {
+-            mLastBound = next;
+-            mUrlPill.setText(next);
+-        }
+         // AEGIS (patch 167, r116 review: "verified sources ... a tick mark
+         // on url in dock ... so users know when filling a form etc that
+         // site is real"): the tick rides inside the pill for verified
+         // sources; a lookalike raises a one-time phishing warning.
++        // (patch 271 moved this above the bind so the name-only mode can
++        // rewrite the label before it lands in the pill.)
+         String host = null;
+         if (tab != null && tab.getUrl() != null
+                 && !UrlUtilities.isNtpUrl(tab.getUrl())) {
+             host = tab.getUrl().getHost();
+         }
+         int verified = AegisVerifiedSources.status(getContext(), host);
++        // AEGIS (patch 271, device request): optional name-only mode -
++        // on verified domains (facebook, instagram, ...) the dock shows
++        // just the site name; the verified tick still rides the pill.
++        // Tapping the dock opens search with the FULL URL as usual (the
++        // sheet binds tab.getUrl() directly). Off by default; the menu
++        // tile flips it.
++        if (nameOnly(getContext()) && host != null
++                && verified == AegisVerifiedSources.VERIFIED) {
++            String shown = friendlyName(host);
++            if (!shown.isEmpty()) next = shown;
++        }
++        if (!next.equals(mLastBound)) {
++            mLastBound = next;
++            mUrlPill.setText(next);
++        }
+         // AEGIS (patch 208, r183): the tick must show in private tabs
+         // too - verification is a property of the domain, not of the
+         // profile. Same for the lookalike warning below.
+@@ -814,6 +827,41 @@
+         postDelayed(mRefresh, REFRESH_MS);
+     }
+ 
++    /** AEGIS (patch 271): the name-only display preference (aegis_prefs,
++     *  off by default). */
++    private static boolean nameOnly(android.content.Context c) {
++        return c.getSharedPreferences("aegis_prefs",
++                android.content.Context.MODE_PRIVATE)
++                .getBoolean("aegis_dock_name_only", false);
++    }
++
++    /** AEGIS (patch 271): friendly names for the well-known verified
++     *  domains; unknown domains return "" and keep the URL display. */
++    private static String friendlyName(String host) {
++        String h = host.toLowerCase(java.util.Locale.ROOT);
++        if (h.startsWith("www.")) h = h.substring(4);
++        for (String[] e : KNOWN_NAMES) {
++            if (h.equals(e[0]) || h.endsWith("." + e[0])) return e[1];
++        }
++        return "";
++    }
++
++    private static final String[][] KNOWN_NAMES = {
++        {"facebook.com", "Facebook"},
++        {"instagram.com", "Instagram"},
++        {"whatsapp.com", "WhatsApp"},
++        {"threads.net", "Threads"},
++        {"x.com", "X"},
++        {"twitter.com", "X"},
++        {"google.com", "Google"},
++        {"youtube.com", "YouTube"},
++        {"amazon.com", "Amazon"},
++        {"netflix.com", "Netflix"},
++        {"wikipedia.org", "Wikipedia"},
++        {"microsoft.com", "Microsoft"},
++        {"github.com", "GitHub"},
++    };
++
+     private static String stripScheme(@Nullable String spec) {
+         if (spec == null) return "";
+         if (spec.startsWith("https://")) return spec.substring(8);
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -85,6 +85,9 @@
+                     dismiss();
+                     dock().openTabGrid();
+                 });
++        // AEGIS (patch 271, device request): the name-only option lives
++        // with the display controls; the label carries the state.
++        addNameOnlyTile(grid);
+         addTile(grid, R.string.aegis_menu_translate, R.drawable.aegis_ic_search,
+                 () -> fire(R.id.translate_id));
+         addTile(grid, R.string.aegis_menu_download_page, R.drawable.aegis_ic_download,
+@@ -396,6 +399,32 @@
+         mTilesInRow++;
+     }
+ 
++    /** AEGIS (patch 271, device request): verified-domain name-only
++     *  display. The tile label carries the current state; tapping flips
++     *  the pref and closes the sheet - the dock's 1 Hz refresh applies
++     *  it immediately. */
++    private void addNameOnlyTile(LinearLayout grid) {
++        android.content.SharedPreferences p = getContext()
++                .getSharedPreferences("aegis_prefs",
++                        android.content.Context.MODE_PRIVATE);
++        boolean on = p.getBoolean("aegis_dock_name_only", false);
++        addTile(grid,
++                on ? R.string.aegis_menu_name_only_on
++                   : R.string.aegis_menu_name_only,
++                R.drawable.aegis_ic_verified,
++                () -> {
++                    android.content.SharedPreferences q = getContext()
++                            .getSharedPreferences("aegis_prefs",
++                                    android.content.Context.MODE_PRIVATE);
++                    q.edit()
++                            .putBoolean("aegis_dock_name_only",
++                                    !q.getBoolean(
++                                            "aegis_dock_name_only", false))
++                            .apply();
++                    dismiss();
++                });
++    }
++
+     private void fire(int menuId) {
+         dismiss();
+         ChromeTabbedActivity cta = (ChromeTabbedActivity) dock().getContext();
+--- a/chrome/android/java/res/values/aegis_tokens.xml
++++ b/chrome/android/java/res/values/aegis_tokens.xml
+@@ -97,6 +97,8 @@
+     <string name="aegis_menu_home">Aegis</string>
+     <string name="aegis_menu_new_tab">New tab</string>
+     <string name="aegis_menu_private_tab">Private tab</string>
++    <string name="aegis_menu_name_only">Hide URL on verified sites</string>
++    <string name="aegis_menu_name_only_on">Show URL on verified sites</string>
+     <string name="aegis_menu_history">History</string>
+     <string name="aegis_menu_downloads">Downloads</string>
+     <string name="aegis_menu_bookmarks">Bookmarks</string>

@@ -1,0 +1,102 @@
+# 272 - tab grid: swipe left/right closes that tab (device request)
+# A horizontal swipe past 40dp on a tab card closes exactly that tab;
+# long-press stays drag-reorder (138), a plain tap still switches.
+# Decision made once per touch stream (dock idiom, 208); the grid
+# dismisses after the close, mirroring the section-close chip.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+@@ -15,6 +15,7 @@
+ import android.os.Looper;
+ import android.view.DragEvent;
+ import android.view.Gravity;
++import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.ImageView;
+@@ -228,6 +229,26 @@
+         dismiss();
+     }
+ 
++    /** AEGIS (patch 272, device request): a horizontal swipe on a tab
++     *  card closes exactly that tab; the grid dismisses like the
++     *  section-close chip does. */
++    private void closeSingleTab(Tab tab, boolean private_) {
++        try {
++            ChromeTabbedActivity cta =
++                    (ChromeTabbedActivity) getContext();
++            TabModel model = cta.getTabModelSelector().getModel(private_);
++            List<Tab> one = new java.util.ArrayList<>();
++            one.add(tab);
++            model.getTabRemover()
++                    .closeTabs(TabClosureParams.closeTabs(one).build(),
++                            /* allowDialog= */ false);
++            dismiss();
++        } catch (Throwable t) {
++            org.chromium.chrome.browser.aegis.AegisCrashTrap.breadcrumb(
++                    "tab grid swipe close threw: " + t);
++        }
++    }
++
+     /** Section header: label + live count + an optional close-all chip. */
+     private View sectionHeader(String label, int count, Runnable closeAll) {
+         LinearLayout row = new LinearLayout(getContext());
+@@ -370,6 +391,59 @@
+                             data, new View.DragShadowBuilder(v), tab, 0);
+                     return true;
+                 });
++        // AEGIS (patch 272, device request): swipe a card LEFT or RIGHT
++        // to close that tab. The long-press stays the drag-reorder
++        // session (patch 138); a plain tap still switches. The decision
++        // is made once per stream (dock idiom, patch 208).
++        final float[] swipeX = {0f};
++        final float[] swipeY = {0f};
++        final boolean[] decided = {false};
++        final boolean[] sideways = {false};
++        card.setOnTouchListener(
++                (v, ev) -> {
++                    switch (ev.getActionMasked()) {
++                        case MotionEvent.ACTION_DOWN:
++                            swipeX[0] = ev.getX();
++                            swipeY[0] = ev.getY();
++                            decided[0] = false;
++                            sideways[0] = false;
++                            return false;
++                        case MotionEvent.ACTION_MOVE: {
++                            if (!decided[0]) {
++                                float dx = ev.getX() - swipeX[0];
++                                float dy = ev.getY() - swipeY[0];
++                                int slop =
++                                        android.view.ViewConfiguration
++                                                .get(getContext())
++                                                .getScaledTouchSlop();
++                                if (Math.abs(dx) > slop
++                                        && Math.abs(dx) > Math.abs(dy)) {
++                                    decided[0] = true;
++                                    sideways[0] = true;
++                                } else if (Math.abs(dy) > slop) {
++                                    decided[0] = true;
++                                }
++                            }
++                            return sideways[0];
++                        }
++                        case MotionEvent.ACTION_UP:
++                        case MotionEvent.ACTION_CANCEL: {
++                            if (sideways[0]) {
++                                float dx = ev.getX() - swipeX[0];
++                                if (Math.abs(dx)
++                                        > 40 * getResources()
++                                                .getDisplayMetrics()
++                                                .density) {
++                                    closeSingleTab(tab, private_);
++                                }
++                                return true;
++                            }
++                            return false;
++                        }
++                        default:
++                            return sideways[0];
++                    }
++                });
+         GradientDrawable bg = new GradientDrawable();
+         bg.setColor(getContext().getColor(
+                 private_ ? R.color.aegis_surface_inverted : R.color.aegis_surface));

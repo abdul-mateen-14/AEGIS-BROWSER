@@ -1,0 +1,50 @@
+# 270 - dock: collapsed-gesture gate + smaller capsule (device report)
+# The dock container spans the screen and dispatchTouchEvent fed every
+# touch to the dock gestures, collapsed or not - a swipe up near the
+# bottom edge opened the tab grid with no dock on screen. Gestures now
+# require the expanded state. Capsule 260x52 -> 232x44dp, URL pill
+# 40 -> 34dp, buttons 44 -> 38dp, paddings 10 -> 8dp (device request:
+# "reduce the size of dock from length and width both").
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -943,6 +943,18 @@
+         // cancelled and any swipe slower than the 500 ms hold fired
+         // the tab manager mid-drag - switching tabs AND opening the
+         // sheet. Feeding first lets the hold cancel on drift.
++        // AEGIS (patch 270, device report): with the dock collapsed the
++        // container still spans the screen, so swipes anywhere on the
++        // page reached the dock gestures - an upward swipe near the
++        // bottom edge opened the tab grid with no dock on screen. The
++        // collapsed sliver has its own touch surface; the dock band's
++        // gestures (swipe-up grid, hold split, tab switching) now run
++        // only while the dock is expanded.
++        if (!mExpanded) {
++            mHorizontalSwipe = false;
++            mSwipeDecided = false;
++            return super.dispatchTouchEvent(event);
++        }
+         mDockGestures.onTouchEvent(event);
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
+--- a/chrome/android/java/res/values/aegis_tokens.xml
++++ b/chrome/android/java/res/values/aegis_tokens.xml
+@@ -41,14 +41,14 @@
+ 
+     <!-- Dock geometry (spec Table 1: 260x52 pill, 148x40 URL pill, 44dp
+          buttons, 4dp gaps; Table 2: 5x120 sliver in a 24x140 touch target) -->
+-    <dimen name="aegis_dock_width">260dp</dimen>
+-    <dimen name="aegis_dock_height">52dp</dimen>
+-    <dimen name="aegis_dock_hpadding">4dp</dimen>
++    <dimen name="aegis_dock_width">232dp</dimen>
++    <dimen name="aegis_dock_height">44dp</dimen>
++    <dimen name="aegis_dock_hpadding">3dp</dimen>
+     <dimen name="aegis_dock_url_padding">8dp</dimen>
+-    <dimen name="aegis_dock_button">44dp</dimen>
++    <dimen name="aegis_dock_button">38dp</dimen>
+     <dimen name="aegis_dock_gap">4dp</dimen>
+     <dimen name="aegis_dock_bottom_margin">16dp</dimen>
+-    <dimen name="aegis_url_pill_height">40dp</dimen>
++    <dimen name="aegis_url_pill_height">34dp</dimen>
+     <dimen name="aegis_sliver_idle">8dp</dimen>
+     <dimen name="aegis_sliver_touch">10dp</dimen>
+     <dimen name="aegis_sliver_bar_h">120dp</dimen>
