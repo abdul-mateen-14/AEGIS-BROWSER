@@ -105,6 +105,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-26 - r247 视频反馈：269 生效不崩 ✓；273-275 @ 推送，#248 派发：**
+- 视频：开关 ON → "Passkey experiment armed in CAPTURE mode" toast、无崩溃
+  （269 确认修复）；门户 "Add passkey" 无反应 = 捕获模式预期（不碰页面）。
+- **273**：Aegis 自家域名入 KNOWN_NAMES（aegishare/aegis-browser/aegis-eco/
+  aegis-id/aegis-os/aegis-search.workers.dev + CoreX/OS/Drive）——名称模式对
+  Aegis Share/Search 显示名称而非 URL（设备报告：facebook/youtube 正常但
+  Aegis 页面仍显 URL；名称取自验证清单页面标题）。
+- **274**：tab 卡片滑删加动画：按滑动方向滑出 + 淡出 180ms 后才关 tab。
+- **275**：搜索引擎行加 Google/Bing 本地芯片（去 Google 化构建没有 prepopulated
+  → 之前静默跳过）；芯片点击改为**一次性**选择（不再 setSearchEngine 翻转全局
+  默认）——google/bing/duckduckgo/chatgpt 用本地模板直接拼 URL，aegis 落回
+  默认解析；未搜索关闭面板即清除。TemplateUrl 仅用 CI 验证过的 keyword/shortName。
+- 198/198、sanity PASS、lint OK。#248 @ 推送。
 **UPDATE Dec-25b - r246 反馈四连：269-272 @ 推送，#247 派发：**
 - r246（含 267）设备仍崩 → 根因定案：267 只挡了 requestArm，onBrowserResumed
   → install() 照跑完整注入机器。**269**：门放进 install() 本体——捕获模式任何
