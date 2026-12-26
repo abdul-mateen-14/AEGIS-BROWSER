@@ -105,6 +105,19 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-26b - r248 反馈五连：276-280 @ 推送，#249 派发：**
+- **276**：搜索引擎芯片行不可滑（ChatGPT 芯片被截断）→ HorizontalScrollView 包裹。
+- **277**：开关"back 即关"根因：requestArm 会话级从不持久化（252 崩溃环保护），
+  行重绑时读从不写入的 pref → 永显 OFF。现在读 armedForSession()。
+- **278**：**native 路径首次放开**（r242-244 崩溃后）。理由：捕获模式按设计
+  不记录任何东西——栈不打开设备永远无法产出证据。全量面包屑：install 各阶段 +
+  生态页注入（host 检查后，普通页零开销）先落盘后执行；再崩则指名死在哪一步。
+  maybeInject 保留 247/222 加固（延迟/节流/WebContents 销毁守卫）。
+- **279**：favicon 两段请求：槽位大小 miss 时按经典 16dp 重试（LargeIconBridge
+  缓存位图小于请求时回字母瓦片 = 254 教训，Chrome 显示而我们隐藏的图标由此而来）。
+- **280**：AegisAdShield（新文件）：普通网页常用广告容器 CSS 隐藏（纯装饰，
+  不拦截不请求），搭 dock 现有观察者；默认关，菜单面板瓦片开关。
+- 203/203（127 文件含新文件）、sanity PASS、lint OK。#249 @ 推送。
 **UPDATE Dec-26 - r247 视频反馈：269 生效不崩 ✓；273-275 @ 推送，#248 派发：**
 - 视频：开关 ON → "Passkey experiment armed in CAPTURE mode" toast、无崩溃
   （269 确认修复）；门户 "Add passkey" 无反应 = 捕获模式预期（不碰页面）。
