@@ -1,0 +1,29 @@
+# 274 - tab-grid swipe-close gets a slide-out animation (device request)
+# The card slides out in the swipe direction and fades over 180 ms
+# before the tab closes and the grid dismisses.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+@@ -434,7 +434,22 @@
+                                         > 40 * getResources()
+                                                 .getDisplayMetrics()
+                                                 .density) {
+-                                    closeSingleTab(tab, private_);
++                                    // AEGIS (patch 274, device request):
++                                    // the card slides out in the swipe
++                                    // direction and fades BEFORE the tab
++                                    // closes - the row no longer vanishes
++                                    // abruptly.
++                                    final boolean right = dx > 0;
++                                    v.animate()
++                                            .translationX(
++                                                    right ? v.getWidth()
++                                                          : -v.getWidth())
++                                            .alpha(0f)
++                                            .setDuration(180L)
++                                            .withEndAction(
++                                                    () -> closeSingleTab(
++                                                            tab, private_))
++                                            .start();
+                                 }
+                                 return true;
+                             }

@@ -1,0 +1,28 @@
+# 273 - name-only mode covers first-party Aegis pages (device report)
+# Aegis Share / Aegis Search / Aegis ID etc. are verified but had no
+# friendly-name entry, so name-only mode kept the URL for them. Names
+# taken from the verified-sources table's own titles.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -860,6 +860,21 @@
+         {"wikipedia.org", "Wikipedia"},
+         {"microsoft.com", "Microsoft"},
+         {"github.com", "GitHub"},
++        // AEGIS (patch 273, device report): first-party Aegis pages were
++        // verified but had no friendly name, so name-only mode kept
++        // showing their URLs. Names follow the verified-sources table.
++        {"aegishare.pages.dev", "Aegis Share"},
++        {"aegis-browser.pages.dev", "Aegis Browser"},
++        {"aegis-eco.pages.dev", "Aegis Ecosystem"},
++        {"aegis-id.pages.dev", "Aegis ID"},
++        {"aegis-os.pages.dev", "Aegis OS"},
++        {"aegis-search.aegis-search.workers.dev", "Aegis Search"},
++        {"os-cloudflare.pages.dev", "OS Messenger"},
++        {"os.great-site.net", "OS Messenger"},
++        {"my-drive.abdul-drive.workers.dev", "My Drive"},
++        {"corex-2hl.pages.dev", "CoreX"},
++        {"corex-share.pages.dev", "CoreX Share"},
++        {"corex.site.je", "CoreX"},
+     };
+ 
+     private static String stripScheme(@Nullable String spec) {

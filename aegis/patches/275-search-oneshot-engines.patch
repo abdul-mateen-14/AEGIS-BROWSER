@@ -1,0 +1,157 @@
+# 275 - search sheet: Google/Bing chips + one-shot engine picks (device)
+# Chip taps no longer call setSearchEngine (that flipped the global
+# default); the pick is one-shot for the next search only. De-Googled
+# builds get local Google/Bing chips; one-shot URLs are local templates
+# (M156-safe: no TemplateUrl internals beyond keyword/name).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisSearchSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisSearchSheet.java
+@@ -300,6 +300,11 @@
+         sheet.post(track[0]);
+     }
+ 
++    /** AEGIS (patch 275): pending one-shot engine keyword (chip pick);
++     *  consumed by the next search, never persisted - the default
++     *  engine stays untouched (device request). */
++    private static String sPendingEngine;
++
+     /** Renders the active-engine chip plus the prepopulated alternates. */
+     private static void buildChips(
+             Context context, LinearLayout chipRow, TemplateUrlService service) {
+@@ -326,10 +331,28 @@
+                     break;
+                 }
+             }
+-            if (engine == null) continue;
++            if (engine == null) {
++                // AEGIS (patch 275, device request): de-Googled builds do
++                // not prepopulate Google/Bing - one-shot local chips so
++                // the engine row still carries them.
++                if (wanted.equals("google.com")) {
++                    addFallbackChip(context, chipRow, wanted, "Google",
++                            d, chipH, pad);
++                    seen++;
++                } else if (wanted.equals("bing.com")) {
++                    addFallbackChip(context, chipRow, wanted, "Bing",
++                            d, chipH, pad);
++                    seen++;
++                }
++                continue;
++            }
+             String keyword = engine.getKeyword();
+-            boolean active =
+-                    dseKeyword != null && keyword != null && keyword.equals(dseKeyword);
++            // AEGIS (patch 275): the accent marks the PENDING one-shot
++            // engine once one is picked; otherwise the default engine.
++            boolean active = sPendingEngine != null
++                    ? keyword != null && keyword.equals(sPendingEngine)
++                    : dseKeyword != null && keyword != null
++                            && keyword.equals(dseKeyword);
+             // AEGIS (patch 182): the drawn logos lost to the user's r117
+             // verdict - show the engines' names as text pills instead.
+             String name = engine.getShortName();
+@@ -365,8 +388,13 @@
+             chip.setFocusable(true);
+             chip.setOnClickListener(
+                     v -> {
++                        // AEGIS (patch 275, device request): the pick is
++                        // one-shot - it selects the engine for the next
++                        // search and must NOT become the default
++                        // (setSearchEngine used to flip it globally).
+                         if (keyword == null) return;
+-                        service.setSearchEngine(keyword);
++                        sPendingEngine = keyword;
++                        buildChips(context, chipRow, service);
+                     });
+             LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                     ViewGroup.LayoutParams.WRAP_CONTENT, chipH);
+@@ -377,7 +405,69 @@
+         if (seen == 0) return;
+     }
+ 
++    /** AEGIS (patch 275): direct search URL for the one-shot engine
++     *  pick. Local templates only - no TemplateUrl internals beyond
++     *  keyword/name are used (M156-safe); "aegis" and unknown keywords
++     *  return null and fall through to the default-engine resolution
++     *  (Aegis is the default on the device, so a one-shot Aegis pick
++     *  resolves correctly there). */
++    private static @Nullable String oneShotUrl(
++            String keyword, String query) {
++        String q;
++        try {
++            q = java.net.URLEncoder.encode(query, "UTF-8");
++        } catch (java.io.UnsupportedEncodingException e) {
++            q = query;
++        }
++        if (keyword.contains("google.com")) {
++            return "https://www.google.com/search?q=" + q;
++        }
++        if (keyword.contains("bing.com")) {
++            return "https://www.bing.com/search?q=" + q;
++        }
++        if (keyword.contains("duckduckgo.com")) {
++            return "https://duckduckgo.com/?q=" + q;
++        }
++        if (keyword.contains("chatgpt.com")) {
++            return "https://chatgpt.com/?q=" + q;
++        }
++        return null;
++    }
++
++    /** AEGIS (patch 275): one one-shot chip for an engine the service
++     *  does not carry (de-Googled builds lack Google/Bing). Same pill
++     *  style as the service-backed chips (patch 183/187). */
++    private static void addFallbackChip(
++            Context context, LinearLayout chipRow, String keyword,
++            String label, float d, int chipH, int pad) {
++        TextView chip = new TextView(context);
++        chip.setText(label);
++        chip.setContentDescription(label);
++        chip.setTextColor(context.getColor(R.color.aegis_glass_chip_text));
++        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
++        chip.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
++        chip.setSingleLine(true);
++        chip.setGravity(Gravity.CENTER);
++        chip.setIncludeFontPadding(false);
++        chip.setPadding((int) (10 * d), 0, (int) (10 * d), 0);
++        GradientDrawable chipBg = new GradientDrawable();
++        chipBg.setColor(context.getColor(R.color.aegis_glass_chip));
++        chipBg.setCornerRadius(chipH / 2f);
++        chipBg.setStroke(1, context.getColor(R.color.aegis_glass_stroke));
++        chip.setBackground(chipBg);
++        chip.setClickable(true);
++        chip.setFocusable(true);
++        chip.setOnClickListener(v -> sPendingEngine = keyword);
++        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, chipH);
++        chipLp.rightMargin = pad / 2;
++        chipRow.addView(chip, chipLp);
++    }
++
+     private static void dismiss(AegisSearchSheet sheet) {
++        // AEGIS (patch 275): a sheet closed without searching leaves no
++        // pending pick behind.
++        sPendingEngine = null;
+         InputMethodManager imm =
+                 (InputMethodManager)
+                         sheet.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+@@ -392,8 +482,18 @@
+         Activity activity = (Activity) sheet.getContext();
+         if (!(activity instanceof ChromeTabbedActivity)) return;
+         ChromeTabbedActivity cta = (ChromeTabbedActivity) activity;
+-        String url = resolve(query, cta);
+-        if (url == null) return;
++        // AEGIS (patch 275, device request): a pending one-shot engine
++        // wins for THIS search only - the default engine never changes.
++        String pending = sPendingEngine;
++        sPendingEngine = null;
++        String direct = pending != null ? oneShotUrl(pending, query) : null;
++        String url;
++        if (direct != null) {
++            url = direct;
++        } else {
++            url = resolve(query, cta);
++            if (url == null) return;
++        }
+         dismiss(sheet);
+         Tab tab = cta.getActivityTab();
+         LoadUrlParams params = new LoadUrlParams(url);
