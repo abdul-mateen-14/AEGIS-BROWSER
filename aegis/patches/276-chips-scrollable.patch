@@ -1,0 +1,23 @@
+# 276 - search engine chips scroll horizontally (device report)
+# The engine row overflowed and cut the last pills (ChatGPT) off; the
+# row now lives in a HorizontalScrollView.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisSearchSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisSearchSheet.java
+@@ -181,8 +181,16 @@
+         LinearLayout chipRow = new LinearLayout(context);
+         chipRow.setOrientation(LinearLayout.HORIZONTAL);
+         chipRow.setGravity(Gravity.CENTER_VERTICAL);
++        // AEGIS (patch 276, device report): the engine row overflowed
++        // its width and cut the last pills (ChatGPT) off - the row now
++        // scrolls horizontally like the dock's URL pill. buildChips
++        // keeps addressing the same row, so rebuilds are untouched.
++        android.widget.HorizontalScrollView chipScroll =
++                new android.widget.HorizontalScrollView(context);
++        chipScroll.setHorizontalScrollBarEnabled(false);
++        chipScroll.addView(chipRow);
+         panel.addView(
+-                chipRow,
++                chipScroll,
+                 new LinearLayout.LayoutParams(
+                         ViewGroup.LayoutParams.MATCH_PARENT,
+                         ViewGroup.LayoutParams.WRAP_CONTENT));

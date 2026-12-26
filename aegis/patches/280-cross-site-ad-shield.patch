@@ -1,0 +1,182 @@
+# 280 - optional cross-site ad shield (device request)
+# AegisAdShield (new): cosmetic CSS hiding of common ad containers on
+# ordinary pages, driven by the dock's proven tab observer; off by
+# default, flipped by a state-aware menu-sheet tile.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+@@ -0,0 +1,92 @@
++package org.chromium.chrome.browser.aegis;
++
++import android.content.Context;
++import android.net.Uri;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.tab.Tab;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.url.GURL;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/** AEGIS (patch 280, device request): optional cross-site ad shield -
++ *  the clean-reading experience generalized beyond YouTube. Purely
++ *  cosmetic: a CSS layer hides common ad containers on page load;
++ *  nothing is intercepted and no network request is made. Off by
++ *  default; the menu-sheet tile flips it
++ *  (aegis_prefs/aegis_ad_shield). */
++@NullMarked
++public final class AegisAdShield {
++    private static final String PREFS = "aegis_prefs";
++    private static final String KEY = "aegis_ad_shield";
++    private static final Map<String, Long> sLastAt = new HashMap<>();
++
++    private AegisAdShield() {}
++
++    /** True when the user opted into cross-site ad hiding. */
++    public static boolean enabled(Context c) {
++        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++                .getBoolean(KEY, false);
++    }
++
++    /** Flips the opt-in (menu-sheet tile). */
++    public static void setEnabled(Context c, boolean on) {
++        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++                .edit()
++                .putBoolean(KEY, on)
++                .apply();
++    }
++
++    private static final String HIDE_CSS =
++            "ins.adsbygoogle,[id*='google_ads'],[id*='div-gpt-ad'],"
++            + "[class*='ad-container'],[class*='ad_banner'],"
++            + "[class*='-advert'],iframe[src*='doubleclick.net'],"
++            + "iframe[src*='googlesyndication'],[aria-label='Ads'],"
++            + "[id^='ad-'],[class^='ad-']{display:none!important}";
++
++    private static final String SHELL_JS =
++            "(function(){"
++            + "if(document.getElementById('aegis-ad-shield'))return;"
++            + "var s=document.createElement('style');"
++            + "s.id='aegis-ad-shield';"
++            + "s.textContent='" + HIDE_CSS + "';"
++            + "(document.head||document.documentElement)"
++            + ".appendChild(s);"
++            + "})()";
++
++    /** Applies the hiding CSS to the tab's page. Idempotent per
++     *  document (the style id guards re-application) and throttled
++     *  per URL like the passkey inject (patch 247). */
++    public static void apply(Context context, Tab tab) {
++        try {
++            if (context == null || tab == null) return;
++            if (!enabled(context)) return;
++            GURL url = tab.getUrl();
++            String spec = url == null ? "" : url.getSpec();
++            Uri u = Uri.parse(spec);
++            String host = u.getHost() == null ? "" : u.getHost();
++            if (host.isEmpty()) return;
++            long now = android.os.SystemClock.elapsedRealtime();
++            Long at = sLastAt.get(spec);
++            if (at != null && now - at < 3000) return;
++            sLastAt.put(spec, now);
++            if (sLastAt.size() > 32) sLastAt.clear();
++            final Tab t = tab;
++            new android.os.Handler(android.os.Looper.getMainLooper())
++                    .post(() -> {
++                        try {
++                            WebContents wc = t.getWebContents();
++                            if (wc == null || wc.isDestroyed()) return;
++                            wc.evaluateJavaScript(SHELL_JS, null);
++                        } catch (Throwable tr) {
++                            AegisCrashTrap.breadcrumb(
++                                    "adshield inject threw: " + tr);
++                        }
++                    });
++        } catch (Throwable t) {
++            AegisCrashTrap.breadcrumb("adshield apply threw: " + t);
++        }
++    }
++}
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -27,6 +27,7 @@
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.ChromeTabbedActivity;
++import org.chromium.chrome.browser.aegis.AegisAdShield;
+ import org.chromium.chrome.browser.aegis.AegisVerifiedSources;
+ import org.chromium.chrome.browser.aegis.dock.AegisSecuritySheet;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -149,6 +150,10 @@
+                 public void onShown(Tab tab, int type) {
+                     try {
+                     refreshUrl();
++                    // AEGIS (patch 280, device request): the optional
++                    // cross-site ad shield rides the dock's proven
++                    // observer (idempotent CSS, throttled per URL).
++                    AegisAdShield.apply(getContext(), tab);
+                     // AEGIS (patch 189, r145 report): a new tab opened from
+                     // the tab grid landed on the home surface with the dock
+                     // still collapsed - the entry point vanished exactly
+@@ -166,6 +171,7 @@
+                 public void onUrlUpdated(Tab tab) {
+                     try {
+                     refreshUrl();
++                    AegisAdShield.apply(getContext(), tab);
+                     // AEGIS (patch 209, r183 request): Samsung-style
+                     // background playback. Sites like YouTube pause
+                     // through the page Visibility API the moment the
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -88,6 +88,9 @@
+         // AEGIS (patch 271, device request): the name-only option lives
+         // with the display controls; the label carries the state.
+         addNameOnlyTile(grid);
++        // AEGIS (patch 280, device request): the optional cross-site
++        // ad shield - the label carries the state.
++        addAdShieldTile(grid);
+         addTile(grid, R.string.aegis_menu_translate, R.drawable.aegis_ic_search,
+                 () -> fire(R.id.translate_id));
+         addTile(grid, R.string.aegis_menu_download_page, R.drawable.aegis_ic_download,
+@@ -423,6 +426,30 @@
+                             .apply();
+                     dismiss();
+                 });
++    }
++
++    /** AEGIS (patch 280, device request): the optional cross-site ad
++     *  shield. The tile label carries the current state; the dock
++     *  applies the CSS on the next page load. */
++    private void addAdShieldTile(LinearLayout grid) {
++        android.content.SharedPreferences p = getContext()
++                .getSharedPreferences("aegis_prefs",
++                        android.content.Context.MODE_PRIVATE);
++        boolean on = p.getBoolean("aegis_ad_shield", false);
++        addTile(grid,
++                on ? R.string.aegis_menu_ad_shield_on
++                   : R.string.aegis_menu_ad_shield,
++                R.drawable.aegis_ic_shield,
++                () -> {
++                    android.content.SharedPreferences q = getContext()
++                            .getSharedPreferences("aegis_prefs",
++                                    android.content.Context.MODE_PRIVATE);
++                    q.edit()
++                            .putBoolean("aegis_ad_shield",
++                                    !q.getBoolean("aegis_ad_shield", false))
++                            .apply();
++                    dismiss();
++                });
+     }
+ 
+     private void fire(int menuId) {
+--- a/chrome/android/java/res/values/aegis_tokens.xml
++++ b/chrome/android/java/res/values/aegis_tokens.xml
+@@ -99,6 +99,8 @@
+     <string name="aegis_menu_private_tab">Private tab</string>
+     <string name="aegis_menu_name_only">Hide URL on verified sites</string>
+     <string name="aegis_menu_name_only_on">Show URL on verified sites</string>
++    <string name="aegis_menu_ad_shield">Block ads on other sites</string>
++    <string name="aegis_menu_ad_shield_on">Ads blocked on other sites</string>
+     <string name="aegis_menu_history">History</string>
+     <string name="aegis_menu_downloads">Downloads</string>
+     <string name="aegis_menu_bookmarks">Bookmarks</string>

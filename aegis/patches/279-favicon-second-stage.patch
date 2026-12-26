@@ -1,0 +1,63 @@
+# 279 - tab-grid favicons: 16dp second-stage request (device report)
+# The large-icon service letter-tiles when the cache bitmap is smaller
+# than the request (254), hiding icons Chrome shows. A slot-size miss
+# now retries at the classic 16dp favicon size before the tile.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisTabGridSheet.java
+@@ -739,15 +739,54 @@
+                                             if (bmp != null && !bmp.isRecycled()) {
+                                                 icon.setImageBitmap(bmp);
+                                             } else if (fallbackColor != 0) {
++                                                // AEGIS (patch 279): a
++                                                // slot-size miss retries
++                                                // at 16dp before the
++                                                // letter tile.
++                                                retrySmall(tab, icon,
++                                                        private_,
++                                                        fallbackColor);
++                                            }
++                                        });
++                            });
++        } catch (RuntimeException faviconError) {
++            // The plain tile stays; a favicon must never break the sheet.
++        }
++    }
++
++    /** AEGIS (patch 279, device report): second-stage favicon request
++     *  at the classic 16dp size - the large-icon service answers with
++     *  a letter tile when the cached bitmap is smaller than the
++     *  request (patch 254), so a slot-size miss still hid icons Chrome
++     *  shows. The 16dp variant is almost always in the cache. */
++    private void retrySmall(
++            Tab tab, ImageView icon, boolean private_, int fallbackColor) {
++        try {
++            bridgeFor(tab)
++                    .getLargeIconForUrl(
++                            tab.getUrl(),
++                            (int) (16
++                                    * getResources()
++                                            .getDisplayMetrics()
++                                            .density),
++                            (bmp, fbColor, isDefaultColor, iconType) -> {
++                                sUi.post(
++                                        () -> {
++                                            if (bmp != null
++                                                    && !bmp.isRecycled()) {
++                                                icon.setImageBitmap(bmp);
++                                            } else {
+                                                 icon.setImageBitmap(
+                                                         letterTile(tab,
+-                                                                fallbackColor | 0xFF000000,
++                                                                fbColor
++                                                                        | 0xFF000000,
+                                                                 private_));
+                                             }
+                                         });
+                             });
+         } catch (RuntimeException faviconError) {
+-            // The plain tile stays; a favicon must never break the sheet.
++            icon.setImageBitmap(
++                    letterTile(tab, fallbackColor | 0xFF000000, private_));
+         }
+     }
+ 

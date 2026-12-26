@@ -1,0 +1,39 @@
+# 277 - fix: experimental switch reset to OFF on back (device report)
+# requestArm is session-scoped and never persists (crash-loop safety,
+# 252), but the switch re-bound from its never-written pref on every
+# page entry. It now mirrors AegisWebAuthnBridge.armedForSession().
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -173,6 +173,14 @@
+     private static final ExecutorService sExecutor =
+             Executors.newSingleThreadExecutor();
+ 
++    /** AEGIS (patch 277, device report): session arm state for the
++     *  settings switch - requestArm never persists (crash-loop
++     *  safety, 252), so the switch must read this instead of its
++     *  never-written pref, or it resets to OFF on every page entry. */
++    public static boolean armedForSession() {
++        return sArmed;
++    }
++
+     /** Arms the bridge for this session (patch 252 settings switch).
+      *  Idempotent; fully guarded - arming must never kill the browser. */
+     public static void install(ChromeTabbedActivity activity) {
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -166,6 +166,15 @@
+                         (Boolean) newValue);
+                 return true;
+             });
++            // AEGIS (patch 277, device report): the switch reset to OFF
++            // on every page entry because requestArm is session-scoped
++            // and never persists (crash-loop safety, 252). The initial
++            // state mirrors the session arm state instead.
++            if (webauthnRow instanceof ChromeSwitchPreference) {
++                ((ChromeSwitchPreference) webauthnRow)
++                        .setChecked(
++                                AegisWebAuthnBridge.armedForSession());
++            }
+         }
+         // AEGIS (patch 234): the sync row reports the engine's last
+         // cycle instead of silence.

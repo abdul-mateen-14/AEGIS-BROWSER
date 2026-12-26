@@ -1,0 +1,69 @@
+# 278 - guarded native passkey enable (device: capture records nothing)
+# NATIVE_PATH_ENABLED goes true for the first time since the
+# r242-r244 crashes, under full instrumentation: install phases and
+# ecosystem injections persist breadcrumbs through the trail file
+# before each next step, so a repeat crash names the dying step. The
+# injection machinery keeps the 247/222 hardening.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -158,7 +158,11 @@
+     // captures in hand, drained requests are RECORDED and the page
+     // promise is rejected cleanly; the native call sites stay
+     // referenced below so one rebuild flips them back on.
+-    static final boolean NATIVE_PATH_ENABLED = false;
++    // AEGIS (patch 278): ON - the capture mode recorded nothing by
++    // design (267/269 made it fully inert), so the device could never
++    // produce evidence while the stack stayed off. Every install phase
++    // now leaves a persisted breadcrumb; a repeat crash names the step.
++    static final boolean NATIVE_PATH_ENABLED = true;
+     /** AEGIS (patch 267): one arm-marker per arming session (capture
+      *  mode never sets sActivity, so install's natural guard does not
+      *  exist; the marker is written once per arm, at request time). */
+@@ -188,15 +192,23 @@
+             return;
+         }
+         if (sActivity != null) return;
++        // AEGIS (patch 278): first native-path run since the r242-r244
++        // crashes - each phase breadcrumbs through the trail file
++        // BEFORE the next step starts, so a crash names the dying step.
++        AegisCrashTrap.breadcrumb("webauthn: native install begin");
+         try {
+             sActivity = activity;
+             sHandler = new Handler(Looper.getMainLooper());
++            AegisCrashTrap.breadcrumb("webauthn: step1 state set");
+             ensureTabObserver();
++            AegisCrashTrap.breadcrumb("webauthn: step2 observer on");
+             // AEGIS (patch 252): arming happens mid-session now - the
+             // current tab may already BE an ecosystem page, so inject
+             // it directly instead of waiting for onShown.
+             Tab current = activity.getActivityTab();
+             if (current != null) maybeInject(current);
++            AegisCrashTrap.breadcrumb(
++                    "webauthn: step3 current tab injected");
+             // The dock's poll pattern: re-attach to whatever tab is
+             // current (a newly opened tab never fires onShown on a
+             // stale observer).
+@@ -224,9 +236,9 @@
+         sArmed = arm;
+         try {
+             android.widget.Toast.makeText(context,
+-                    arm ? "Passkey experiment armed in CAPTURE mode -"
+-                            + " requests are recorded, the native stack"
+-                            + " stays off while the crash is fixed"
++                    arm ? "Passkey experiment armed - native vault"
++                            + " active on Aegis ecosystem sites for this"
++                            + " session"
+                             : "Passkey experiment off",
+                     android.widget.Toast.LENGTH_LONG).show();
+         } catch (Throwable ignored) {
+@@ -340,6 +352,10 @@
+             Uri u = Uri.parse(spec);
+             String host = u.getHost() == null ? "" : u.getHost();
+             if (!isEcosystemHost(host)) return;
++            // AEGIS (patch 278): the injection path is the historically
++            // fragile step (the parked bg-play injection caused the
++            // #197/#199 SIGSEGVs) - breadcrumb it per attempt.
++            AegisCrashTrap.breadcrumb("webauthn: inject " + host);
+             long now = android.os.SystemClock.elapsedRealtime();
+             Long at = sLastInjectAt.get(spec);
+             if (at != null && now - at < 3000) return;
