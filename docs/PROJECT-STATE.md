@@ -105,6 +105,18 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-26d - r250 toggle 崩溃 → 282 注入面收敛，#251 派发：**
+- 用户报告：r250 开开关即崩。三条独立证据同指一个凶手：#197/#199（evaluateJavaScript
+  竞态 WebContents 销毁 = SIGSEGV 进程死、无 trap）、264（249 对照实验把 toggle
+  死亡钉在同一栈）、250（278 重新放开 resume 窗口注入 → 开关即崩）。
+- **282**：注入只从 onPageLoadFinished 触发（文档稳定后）；install 不再在 resume
+  窗口注入当前 tab；onShown/onUrlUpdated 不再注入。**开开关 = 零页面 JS = 不会崩**。
+- 证据增强：drain 每文档一条 breadcrumb（首跳到达 evaluateJavaScript 的证明）；
+  crypto 调用前后 bracket（"crypto begin/done"）——若 Add passkey 再崩，trail 直接
+  定罪 native crypto，届时诚实 park + 另寻通道。
+- 验证路径：开开关（应不崩）→ 新开/刷新 Aegis ID 门户（注入 + toast）→ Add
+  passkey → 若崩：设置→诊断行 Share 给我（trail 最后一条即凶手）。
+- 205/205、sanity PASS、lint OK。#251 @ 推送。
 **UPDATE Dec-26c - #249 RED @ javac → 281 修复，#250 派发：**
 - #249 失败根因：280 新建 AegisAdShield.java 但**没有加进
   chrome/android/chrome_java_sources.gni** —— GN 枚举看不到新文件，javac 在
