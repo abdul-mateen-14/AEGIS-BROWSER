@@ -105,6 +105,20 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-26e - r251 仍崩 + 重启崩溃环 → 283 会话级广告盾 + trail 进 Share，#252 派发：**
+- 用户报告：r251 开开关仍崩，**重启后仍崩**。passkey 武装态是易失的（重启即清），
+  282 后 toggle 时刻零页面 JS——武装路径无法解释启动崩溃环。
+- 真凶候选（唯一"持久化 + 启动期活跃"变更）：**广告盾（280）**。pref 持久，apply()
+  从 dock 的 onShown/onUrlUpdated 触发——恰是 #197/#199 SIGSEGV 的恢复/导航窗口。
+  开过盾 → 每次启动恢复标签页即注入 → 崩溃环，与开关无关。
+- **283**：注入只从 onPageLoadFinished（282 规则）+ **volatile 会话门**（冷启动永不
+  注入 = 崩溃环断路器）；菜单瓦片读写会话态（重启后显示 OFF，重开一次才生效）；
+  每次真实注入一条 breadcrumb；**diagnosticsSummary 追加 trail 末 60 行**——278/282
+  的证据链终于能到用户 Share 里（此前 Share 只有计数没有死因，283 修复此断点）。
+- 诚实纠错：282 的"开开关零 JS 不会崩"对 passkey 路径成立；r251 报告的崩与重启环
+  最合理解释是广告盾。若 r252（盾已会话门禁）开开关仍崩 → trail Share 将给出定论，
+  届时 park 武装路径回捕获模式直至证据到位。
+- 206/206、sanity PASS、lint OK。#252 @ 推送。
 **UPDATE Dec-26d - r250 toggle 崩溃 → 282 注入面收敛，#251 派发：**
 - 用户报告：r250 开开关即崩。三条独立证据同指一个凶手：#197/#199（evaluateJavaScript
   竞态 WebContents 销毁 = SIGSEGV 进程死、无 trap）、264（249 对照实验把 toggle
