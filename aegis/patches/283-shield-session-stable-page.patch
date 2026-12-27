@@ -1,0 +1,154 @@
+# 283 - fix r251 restart crash loop: shield session-scoped, stable-page
+# only (device report). The shield pref persisted across restarts while
+# its injection fired from onShown/onUrlUpdated - the restore/navigation
+# window that SIGSEGV-killed the app before (#197/#199). Injection now
+# fires only from onPageLoadFinished behind a volatile session flag:
+# a cold start never injects, so restarts are always safe. The menu
+# tile reads and flips the session state; one breadcrumb per injection.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+@@ -31,12 +31,26 @@
+                 .getBoolean(KEY, false);
+     }
+ 
++    /** AEGIS (patch 283): the choice is session-scoped for safety -
++     *  a poisoned page must not crash-loop the app across restarts
++     *  (the device report: "even after restart still crashing"). The
++     *  pref stores the choice; the volatile flag gates the injection
++     *  and resets on every process start, so a cold start never
++     *  injects. */
++    private static volatile boolean sSessionArmed;
++
+     /** Flips the opt-in (menu-sheet tile). */
+     public static void setEnabled(Context c, boolean on) {
+         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                 .edit()
+                 .putBoolean(KEY, on)
+                 .apply();
++        sSessionArmed = on;
++    }
++
++    /** True when the shield injects THIS session (tile label state). */
++    public static boolean enabledForSession(Context c) {
++        return sSessionArmed && enabled(c);
+     }
+ 
+     private static final String HIDE_CSS =
+@@ -62,7 +76,9 @@
+     public static void apply(Context context, Tab tab) {
+         try {
+             if (context == null || tab == null) return;
+-            if (!enabled(context)) return;
++            // AEGIS (patch 283): session gate - cold starts never
++            // inject (the restart crash-loop breaker).
++            if (!sSessionArmed) return;
+             GURL url = tab.getUrl();
+             String spec = url == null ? "" : url.getSpec();
+             Uri u = Uri.parse(spec);
+@@ -79,6 +95,7 @@
+                         try {
+                             WebContents wc = t.getWebContents();
+                             if (wc == null || wc.isDestroyed()) return;
++                            AegisCrashTrap.breadcrumb("adshield: inject");
+                             wc.evaluateJavaScript(SHELL_JS, null);
+                         } catch (Throwable tr) {
+                             AegisCrashTrap.breadcrumb(
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -150,10 +150,9 @@
+                 public void onShown(Tab tab, int type) {
+                     try {
+                     refreshUrl();
+-                    // AEGIS (patch 280, device request): the optional
+-                    // cross-site ad shield rides the dock's proven
+-                    // observer (idempotent CSS, throttled per URL).
+-                    AegisAdShield.apply(getContext(), tab);
++                    // AEGIS (patch 283): the shield moved to
++                    // onPageLoadFinished - 282's rule for every page
++                    // JS (onShown is the restore/teardown window).
+                     // AEGIS (patch 189, r145 report): a new tab opened from
+                     // the tab grid landed on the home surface with the dock
+                     // still collapsed - the entry point vanished exactly
+@@ -171,7 +170,8 @@
+                 public void onUrlUpdated(Tab tab) {
+                     try {
+                     refreshUrl();
+-                    AegisAdShield.apply(getContext(), tab);
++                    // AEGIS (patch 283): no injection during navigation
++                    // (the #197/#199 race window).
+                     // AEGIS (patch 209, r183 request): Samsung-style
+                     // background playback. Sites like YouTube pause
+                     // through the page Visibility API the moment the
+@@ -220,6 +220,11 @@
+                 @Override
+                 public void onPageLoadFinished(Tab tab, GURL url) {
+                     refreshUrl();
++                    // AEGIS (patch 283, device report): the optional
++                    // cross-site ad shield rides the stable-page hook
++                    // only, behind the session gate (cold starts never
++                    // inject - the restart crash-loop breaker).
++                    AegisAdShield.apply(getContext(), tab);
+                 }
+ 
+                 @Override
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -435,19 +435,19 @@
+         android.content.SharedPreferences p = getContext()
+                 .getSharedPreferences("aegis_prefs",
+                         android.content.Context.MODE_PRIVATE);
+-        boolean on = p.getBoolean("aegis_ad_shield", false);
++        // AEGIS (patch 283): the tile mirrors the session state -
++        // cold starts show OFF until the user re-arms the shield.
++        boolean on = AegisAdShield.enabledForSession(getContext());
+         addTile(grid,
+                 on ? R.string.aegis_menu_ad_shield_on
+                    : R.string.aegis_menu_ad_shield,
+                 R.drawable.aegis_ic_shield,
+                 () -> {
+-                    android.content.SharedPreferences q = getContext()
+-                            .getSharedPreferences("aegis_prefs",
+-                                    android.content.Context.MODE_PRIVATE);
+-                    q.edit()
+-                            .putBoolean("aegis_ad_shield",
+-                                    !q.getBoolean("aegis_ad_shield", false))
+-                            .apply();
++                    // AEGIS (patch 283): flip routes through the
++                    // shield so the session flag syncs with the pref.
++                    AegisAdShield.setEnabled(getContext(),
++                            !AegisAdShield
++                                    .enabledForSession(getContext()));
+                     dismiss();
+                 });
+     }
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -293,6 +293,28 @@
+         }
+         sb.append("Native minidumps pending harvest: ")
+                 .append(dumps).append('\n');
++        // AEGIS (patch 283): the breadcrumb trail IS the passkey
++        // evidence chain (278/282/283) - Share must carry it, or the
++        // device report shows counts without the dying step.
++        try {
++            java.io.File trail = new java.io.File(
++                    app.getFilesDir(), "aegis_breadcrumb.txt");
++            if (trail.exists()) {
++                String all = new String(
++                        java.nio.file.Files.readAllBytes(trail.toPath()),
++                        "UTF-8");
++                String[] lines = all.split("\n");
++                sb.append("\nBreadcrumb trail (last 60):\n");
++                int from = Math.max(0, lines.length - 60);
++                for (int i = from; i < lines.length; i++) {
++                    sb.append(lines[i]).append('\n');
++                }
++            } else {
++                sb.append("\nBreadcrumb trail: empty\n");
++            }
++        } catch (Throwable trailError) {
++            sb.append("\nBreadcrumb trail: unreadable\n");
++        }
+         // AEGIS (patch 267): passkey experiment evidence - the device
+         // can confirm arming and captures here, no file manager.
+         File[] entries = app.getFilesDir().listFiles();
