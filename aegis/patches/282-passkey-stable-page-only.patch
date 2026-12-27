@@ -1,0 +1,91 @@
+# 282 - fix r250 toggle crash: no page JS outside stable pages (device)
+# The armed path ran evaluateJavaScript in the resume window (150 ms
+# after resume, current tab) plus during navigation - the pattern that
+# SIGSEGV-killed the app before (#197/#199; 264 pinned the r249 toggle
+# deaths the same way). Injection now fires only from
+# onPageLoadFinished; toggling runs no page JS at all. The drain logs
+# one breadcrumb per document and the crypto call is bracketed by
+# breadcrumbs, so any remaining death names its step in the trail.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -172,6 +172,11 @@
+      *  246 once-per-URL set never re-injected - a second silent dead
+      *  page. The polyfill is idempotent, so repeats are safe; the
+      *  window only throttles observer-event spam. */
++    /** AEGIS (patch 282): one drain-entry breadcrumb per document -
++     *  proves the tick reached evaluateJavaScript without trail spam. */
++    private static final Map<String, Boolean> sDrainLogged =
++            new HashMap<>();
++
+     private static final Map<String, Long> sLastInjectAt =
+             new HashMap<>();
+     private static final ExecutorService sExecutor =
+@@ -210,13 +215,15 @@
+             AegisCrashTrap.breadcrumb("webauthn: step1 state set");
+             ensureTabObserver();
+             AegisCrashTrap.breadcrumb("webauthn: step2 observer on");
+-            // AEGIS (patch 252): arming happens mid-session now - the
+-            // current tab may already BE an ecosystem page, so inject
+-            // it directly instead of waiting for onShown.
+-            Tab current = activity.getActivityTab();
+-            if (current != null) maybeInject(current);
++            // AEGIS (patch 282, device report): arming used to inject
++            // the CURRENT tab right here - inside the resume window,
++            // where evaluateJavaScript is the historically fatal call
++            // (#197/#199 SIGSEGVs, the r249/r250 toggle deaths). The
++            // injection now happens only from onPageLoadFinished: a
++            // fully loaded, stable document, never during resume or
++            // navigation. Toggling the switch runs no page JS at all.
+             AegisCrashTrap.breadcrumb(
+-                    "webauthn: step3 current tab injected");
++                    "webauthn: step3 idle (no resume-window JS)");
+             // The dock's poll pattern: re-attach to whatever tab is
+             // current (a newly opened tab never fires onShown on a
+             // stale observer).
+@@ -327,12 +334,14 @@
+                 @Override
+                 public void onShown(Tab tab, int type) {
+                     ensureTabObserver();
+-                    maybeInject(tab);
++                    // AEGIS (patch 282): injection moved to
++                    // onPageLoadFinished only (see the install note).
+                 }
+ 
+                 @Override
+                 public void onUrlUpdated(Tab tab) {
+-                    maybeInject(tab);
++                    // AEGIS (patch 282): no injection during navigation
++                    // (the #197/#199 race window).
+                 }
+ 
+                 @Override
+@@ -416,6 +425,12 @@
+                         }
+                         return;
+                     }
++                    // AEGIS (patch 282): once per document, proves the
++                    // tick really reached the JS call.
++                    if (sDrainLogged.put(spec, Boolean.TRUE) == null) {
++                        AegisCrashTrap.breadcrumb(
++                                "webauthn: drain tick " + spec);
++                    }
+                     wc.evaluateJavaScript(DRAIN_JS,
+                             (JavaScriptCallback) result -> safeExec(
+                                     () -> handleDrained(
+@@ -531,8 +546,16 @@
+                             + " private key.",
+                     () -> safeExec(() -> {
+                         try {
++                            // AEGIS (patch 282): 264 pinned the toggle
++                            // deaths on the native stack - these two
++                            // entries bracket the crypto call so a
++                            // repeat death names it definitively.
++                            AegisCrashTrap.breadcrumb(
++                                    "webauthn: crypto begin " + rpId);
+                             JSONObject res = AegisPasskeyProvider
+                                     .makeCredential(rpId, origin, challenge);
++                            AegisCrashTrap.breadcrumb(
++                                    "webauthn: crypto done " + rpId);
+                             String vaultId =
+                                     "pk-" + res.getString("credentialId");
+                             new AegisPwVault(sActivity).post(
