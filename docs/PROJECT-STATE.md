@@ -105,6 +105,15 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-26c - #249 RED @ javac → 281 修复，#250 派发：**
+- #249 失败根因：280 新建 AegisAdShield.java 但**没有加进
+  chrome/android/chrome_java_sources.gni** —— GN 枚举看不到新文件，javac 在
+  dock 的 import/两处 apply 报 3 个 cannot-find-symbol（"missing GN deps" 提示）。
+  281：在 AegisWebAuthnBridge.java 条目后补 `aegis/AegisAdShield.java`
+  （081 建立的模式：每个新 aegis 文件都要进 sources 列表）。
+- 环境注：沙箱回收后本地仓库曾回滚到旧快照（4cafe3b/54 补丁，preflight 只显
+  54/54）——已 fetch + reset origin/main（0e3e8b6）重建，链条恢复 204/204。
+- 204/204、sanity PASS（127 文件）、lint OK。#250 @ 推送（af0cef6+281）。
 **UPDATE Dec-26b - r248 反馈五连：276-280 @ 推送，#249 派发：**
 - **276**：搜索引擎芯片行不可滑（ChatGPT 芯片被截断）→ HorizontalScrollView 包裹。
 - **277**：开关"back 即关"根因：requestArm 会话级从不持久化（252 崩溃环保护），
