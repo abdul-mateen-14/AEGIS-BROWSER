@@ -1,0 +1,219 @@
+# 287 - native-death watchdog: the crash evidence the file manager
+# never sees (2026-12-28)
+# Device r253 (trace 1a2bc15a7c5e9bd9): the same death, and "no crash
+# log file in file manager". Ground truth: the r253 death is NATIVE
+# (no Java exception - the 111 trap cannot fire), and every published
+# piece of evidence still depended on channels that failed at least
+# once on this device: the 251 harvester only scanned dataDir crashpad
+# roots and ran 15 s after install; the 259 handover suppressed the
+# trail publish when the trail ended "ui: paused" - but onActivityResumed
+# logged NOTHING, so "paused, resumed, then died in use" looked clean
+# and published nothing. 287 closes all three gaps:
+# - resumes are tracked ("ui: resumed"), so an in-use native death
+#   publishes at the next cold start;
+# - the handover now also writes a self-describing
+#   aegis-crash-native-<millis>.txt (device header, verdict, trail tail
+#   naming the dying step) next to the raw aegis-steps trail;
+# - the harvester runs immediately AND at 15 s, adds the cache-dir
+#   roots (cache/Crashpad, cache/Crash Reports), and each published
+#   dump manifest carries the decoded fatal signal + PC from a minimal
+#   MDMP header parse, so the .txt alone names the crash class.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -70,8 +70,15 @@
+                 if (!previous.isEmpty()
+                         && (!previous.endsWith("ui: paused\n")
+                                 || previous.contains("webauthn:"))) {
++                    long handoverStamp = System.currentTimeMillis();
+                     writeToDownloads(app, previous,
+-                            "aegis-steps-" + System.currentTimeMillis()
++                            "aegis-steps-" + handoverStamp + ".txt");
++                    // AEGIS (patch 287): a named, self-describing
++                    // crash file next to the raw trail - the
++                    // aegis-crash-* name the user knows to look for,
++                    // with the verdict and the dying step inside.
++                    writeToDownloads(app, nativeDeathReport(previous),
++                            "aegis-crash-native-" + handoverStamp
+                                     + ".txt");
+                 }
+                 trail.delete();
+@@ -97,7 +104,17 @@
+                 @Override public void onActivityStarted(
+                         android.app.Activity a) {}
+                 @Override public void onActivityResumed(
+-                        android.app.Activity a) {}
++                        android.app.Activity a) {
++                    // AEGIS (patch 287): track resumes. After a
++                    // pause+resume cycle the trail must not end with
++                    // "ui: paused" any more, so a hard death while the
++                    // user is back in the app (the r253 dock/add-
++                    // passkey flow) publishes evidence at the next
++                    // start instead of being misread as a clean
++                    // background.
++                    breadcrumb("ui: resumed "
++                            + a.getLocalClassName());
++                }
+                 @Override public void onActivityStopped(
+                         android.app.Activity a) {}
+                 @Override public void onActivitySaveInstanceState(
+@@ -130,6 +147,10 @@
+         try {
+             Thread harvester = new Thread(() -> {
+                 try {
++                    // AEGIS (patch 287): publish immediately, not only
++                    // after the 15 s delay - the user opens the file
++                    // manager within seconds of a restart.
++                    harvestNativeDumps(app);
+                     Thread.sleep(15000);
+                     harvestNativeDumps(app);
+                 } catch (Throwable t) {
+@@ -272,7 +293,9 @@
+         for (File root : new File[] {
+                 new File(dataDir, "app_crashpad"),
+                 new File(dataDir, "Crashpad"),
+-                new File(app.getFilesDir(), "Crashpad")}) {
++                new File(app.getFilesDir(), "Crashpad"),
++                new File(app.getCacheDir(), "Crashpad"),
++                new File(app.getCacheDir(), "Crash Reports")}) {
+             collectDumps(root, 0, found);
+         }
+         File marker = new File(app.getFilesDir(), "aegis-harvested.txt");
+@@ -510,6 +533,116 @@
+         }
+     }
+ 
++    /** AEGIS (patch 287): self-describing report for a previous run
++     *  that ended without a clean background. The Java trap cannot
++     *  fire on a native death (SIGSEGV/SIGABRT kill the process
++     *  outright), so the NEXT cold start publishes this from the
++     *  watchdog: the verdict, the device identity and the breadcrumb
++     *  trail tail naming the dying step. */
++    private static String nativeDeathReport(String trail) {
++        Context app = sApp;
++        StringBuilder sb = new StringBuilder();
++        sb.append("AEGIS NATIVE-DEATH WATCHDOG\n");
++        sb.append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS",
++                Locale.US).format(new Date()));
++        sb.append("\nprocess: ").append(processName());
++        sb.append("\ndevice: ").append(Build.MANUFACTURER)
++                .append(' ').append(Build.MODEL)
++                .append("  Android ").append(Build.VERSION.RELEASE);
++        sb.append("\nverdict: previous session did not end with"
++                + " 'ui: paused' - hard native death, OOM kill or ANR"
++                + " while the app was in foreground use\n");
++        if (app != null) {
++            try {
++                String pn = app.getPackageManager()
++                        .getPackageInfo(app.getPackageName(), 0)
++                        .versionName;
++                sb.append("pkg: ").append(app.getPackageName())
++                        .append(' ').append(pn).append('\n');
++            } catch (Throwable ignored) {
++            }
++        }
++        sb.append("\n---- breadcrumb trail (last 40) ----\n");
++        String[] lines = trail.split("\n");
++        int tail = Math.max(0, lines.length - 40);
++        for (int i = tail; i < lines.length; i++) {
++            sb.append(lines[i]).append('\n');
++        }
++        sb.append("\nThe last line above is the dying step. The same"
++                + " report is available in-app: Settings > Passwords"
++                + " > Diagnostics & crash reports.\n");
++        return sb.toString();
++    }
++
++    /** AEGIS (patch 287): minimal MDMP header parse. The exception
++     *  stream (type 6) ExceptionCode field carries the fatal signal
++     *  number on Linux/Android minidumps; ExceptionAddress is the
++     *  crashing PC. Best effort, never throws. */
++    private static String dumpSignal(File dump) {
++        java.io.RandomAccessFile raf = null;
++        try {
++            raf = new java.io.RandomAccessFile(dump, "r");
++            byte[] magic = new byte[4];
++            raf.readFully(magic);
++            if (magic[0] != 'M' || magic[1] != 'D'
++                    || magic[2] != 'M' || magic[3] != 'P') {
++                return "";
++            }
++            raf.seek(8);
++            int streams = Integer.reverse(raf.readInt());
++            raf.seek(12);
++            int dirRva = Integer.reverse(raf.readInt());
++            if (streams < 0 || streams > 64) return "";
++            for (int i = 0; i < streams; i++) {
++                raf.seek(dirRva + 12L * i);
++                int type = Integer.reverse(raf.readInt());
++                int size = Integer.reverse(raf.readInt());
++                int rva = Integer.reverse(raf.readInt());
++                if (type == 6 && size >= 24) {
++                    raf.seek(rva + 8);
++                    int code = Integer.reverse(raf.readInt());
++                    StringBuilder sb = new StringBuilder("signal: ")
++                            .append(decodeSignal(code));
++                    try {
++                        raf.seek(rva + 24);
++                        long pc = Long.reverse(raf.readLong());
++                        if (pc != 0) {
++                            sb.append("  pc 0x")
++                                    .append(Long.toHexString(pc));
++                        }
++                    } catch (Throwable ignored) {
++                    }
++                    return sb.append('\n').toString();
++                }
++            }
++        } catch (Throwable ignored) {
++        } finally {
++            if (raf != null) {
++                try {
++                    raf.close();
++                } catch (Throwable ignored) {
++                }
++            }
++        }
++        return "";
++    }
++
++    /** AEGIS (patch 287): Linux signal numbers as crashpad writes
++     *  them into the minidump ExceptionCode field. */
++    private static String decodeSignal(int code) {
++        switch (code) {
++            case 4: return "SIGILL (illegal instruction)";
++            case 5: return "SIGTRAP";
++            case 6: return "SIGABRT (abort)";
++            case 7: return "SIGBUS";
++            case 8: return "SIGFPE";
++            case 11: return "SIGSEGV (invalid memory access)";
++            case 13: return "SIGPIPE";
++            case 31: return "SIGSYS";
++            default: return "code 0x" + Integer.toHexString(code);
++        }
++    }
++
+     // -------- patch 251: native-dump harvest --------
+ 
+     /** Publishes crashpad minidumps (SIGSEGV/SIGABRT evidence the Java
+@@ -522,6 +655,12 @@
+         roots.add(new File(dataDir, "app_crashpad"));
+         roots.add(new File(dataDir, "Crashpad"));
+         roots.add(new File(app.getFilesDir(), "Crashpad"));
++        // AEGIS (patch 287): cache-dir variants. CrashFileManager
++        // queues its upload copies under cache/Crash Reports and some
++        // OEM crashpad configurations keep the DB under cache/Crashpad
++        // instead of the data dir - the r253 harvest saw neither.
++        roots.add(new File(app.getCacheDir(), "Crashpad"));
++        roots.add(new File(app.getCacheDir(), "Crash Reports"));
+         java.util.List<File> dumps = new java.util.ArrayList<>();
+         for (File root : roots) {
+             collectDumps(root, 0, dumps);
+@@ -600,6 +739,7 @@
+                             + dump.getAbsolutePath() + "\nbytes: "
+                             + blob.length + "\nmtime: "
+                             + new Date(dump.lastModified()) + "\n"
++                            + dumpSignal(dump)
+                             + "Binary minidump from chromium crashpad - "
+                             + "send it to the Aegis build channel.\n",
+                     "aegis-native-" + stamp + ".txt");
+
