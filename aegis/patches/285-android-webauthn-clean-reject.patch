@@ -1,0 +1,79 @@
+# 285 - Android WebAuthn clean-reject (2026-12-28)
+# Device r253 (trace 1a2bc15a7c5e9bd9): portal page opened BEFORE
+# arming has no polyfill (282 removed current-tab injection), so its
+# "Add passkey" click reaches Chromium's native Android WebAuthn
+# stack (GmsCore Fido2, absent in the de-Googled build) and the
+# process dies with no Java trace - the r228/r231/r242-r244
+# signature. This patch closes the native stack at the four content
+# entry points on Android: MakeCredential / GetCredential reject
+# with NOT_ALLOWED_ERROR (page promise rejects, browser survives);
+# IsUVPAA / conditional mediation report unavailable. The bridge
+# polyfill (246) stays the only WebAuthn path, and desktop/iOS are
+# untouched (everything is inside IS_ANDROID guards).
+--- a/content/browser/webauth/authenticator_common_impl.cc
++++ b/content/browser/webauth/authenticator_common_impl.cc
+@@ -1083,6 +1083,22 @@
+     blink::mojom::PublicKeyCredentialCreationOptionsPtr options,
+     blink::mojom::PaymentOptionsPtr payment_options,
+     MakeCredentialCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  // AEGIS (patch 285): Android routes WebAuthn to Google Play
++  // Services (Fido2/CredMan), which does not exist in this
++  // de-Googled build - requests reaching the platform stack kill
++  // the process with no Java trace (r228/r231/r242-r244;
++  // re-confirmed on r253 by the device crashing on the portal's
++  // "Add passkey" from a page the Aegis bridge never injected).
++  // The Aegis WebAuthn bridge (patch 246) serves passkeys from
++  // the page side, so the browser stack is never needed: reject
++  // cleanly - the page's promise rejects with NotAllowedError and
++  // the browser survives.
++  std::move(callback).Run(
++      blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR, nullptr,
++      nullptr);
++  return;
++#endif
+   base::RecordAction(base::UserMetricsAction("WebAuthn.MakeCredential.Start"));
+   callback = base::BindOnce(
+       &AuthenticatorCommonImpl::GetMetricsWrappedMakeCredentialCallback,
+@@ -1539,6 +1555,14 @@
+     blink::mojom::GetCredentialOptionsPtr options,
+     blink::mojom::PaymentOptionsPtr payment_options,
+     GetCredentialCallback callback) {
++#if BUILDFLAG(IS_ANDROID)
++  // AEGIS (patch 285): see MakeCredential - clean browser-side
++  // reject; the native Android stack (GmsCore) is absent here.
++  std::move(callback).Run(AuthenticatorImpl::MakeGetAssertionResponse(
++      blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR, nullptr,
++      nullptr));
++  return;
++#endif
+   if (options->mediation == Mediation::CONDITIONAL) {
+     base::RecordAction(
+         base::UserMetricsAction("WebAuthn.GetAssertion.Conditional.Start"));
+@@ -2245,6 +2269,13 @@
+     blink::mojom::Authenticator::
+         IsUserVerifyingPlatformAuthenticatorAvailableCallback callback,
+     bool is_get_client_capabilities_call) {
++#if BUILDFLAG(IS_ANDROID)
++  // AEGIS (patch 285): no platform authenticator on this build;
++  // the bridge polyfill (patch 246) overrides the JS probe on
++  // Aegis pages.
++  std::move(callback).Run(false);
++  return;
++#endif
+   WebAuthenticationRequestProxy* proxy =
+       GetWebAuthnRequestProxyIfActive(caller_origin);
+   if (proxy) {
+@@ -2310,6 +2341,12 @@
+     url::Origin caller_origin,
+     blink::mojom::Authenticator::IsConditionalMediationAvailableCallback
+         callback) {
++#if BUILDFLAG(IS_ANDROID)
++  // AEGIS (patch 285): conditional mediation probes the same
++  // absent native stack - report unavailable.
++  std::move(callback).Run(false);
++  return;
++#endif
+   // Conditional mediation is always supported if the virtual environment is
+   // providing a platform authenticator.
+   GetWebAuthenticationDelegate()

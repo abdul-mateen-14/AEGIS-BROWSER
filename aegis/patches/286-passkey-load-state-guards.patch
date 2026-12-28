@@ -1,0 +1,74 @@
+# 286 - passkey bridge load-state guards + stale-page hint (2026-12-28)
+# Device r253: arming while an ecosystem page is already open leaves
+# it without the polyfill (282 removed current-tab injection), so
+# passkey buttons dead-end into the native stack (285 now rejects it
+# cleanly) - the user sees a button that does nothing. install() now
+# hints reload (read-only tab checks, no page JS, 282 safety kept).
+# Both JS entry points (POLYFILL after the 150 ms detached turn,
+# DRAIN every 350 ms) gain the commit-window guard: Tab.getUrl
+# updates at commit time, so spec equality alone can miss a
+# navigation that is already in flight; evaluating into a committing
+# document is the #197/#199 SIGSEGV class. tab.isLoading() skips
+# those turns (the next onPageLoadFinished restarts everything).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -224,6 +224,28 @@
+             // navigation. Toggling the switch runs no page JS at all.
+             AegisCrashTrap.breadcrumb(
+                     "webauthn: step3 idle (no resume-window JS)");
++            // AEGIS (patch 286): an ecosystem page that was
++            // already open when the switch was flipped never sees
++            // the polyfill (injection runs at onPageLoadFinished
++            // only - patch 282's resume-window safety), so its
++            // passkey buttons fall through to the native stack,
++            // which patch 285 now rejects cleanly - the button
++            // does nothing instead of crashing. Read-only tab
++            // checks, no page JS (282 safety). Null-idiom mirrors
++            // maybeInject (all compiled patterns).
++            Tab currentTab = activity.getActivityTab();
++            if (currentTab != null) {
++                GURL currentUrl = currentTab.getUrl();
++                String currentSpec =
++                        currentUrl == null ? "" : currentUrl.getSpec();
++                Uri currentUri = Uri.parse(currentSpec);
++                String currentHost = currentUri.getHost() == null
++                        ? "" : currentUri.getHost();
++                if (isEcosystemHost(currentHost)) {
++                    toast("Passkey experiment armed - reload this"
++                            + " page to activate it");
++                }
++            }
+             // The dock's poll pattern: re-attach to whatever tab is
+             // current (a newly opened tab never fires onShown on a
+             // stale observer).
+@@ -385,6 +407,14 @@
+                         try {
+                             WebContents wc = t.getWebContents();
+                             if (wc == null || wc.isDestroyed()) return;
++                            // AEGIS (patch 286): the same
++                            // commit-window guard as the drain
++                            // tick - a client redirect may have
++                            // started in the 150 ms since
++                            // load-finished; the next
++                            // onPageLoadFinished re-fires
++                            // injection.
++                            if (t.isLoading()) return;
+                             wc.evaluateJavaScript(POLYFILL_JS, null);
+                             startDrain(t, spec);
+                             toast("Passkey layer active on this page");
+@@ -431,6 +461,15 @@
+                         AegisCrashTrap.breadcrumb(
+                                 "webauthn: drain tick " + spec);
+                     }
++                    // AEGIS (patch 286): the URL spec can still be
++                    // the old one while a navigation/reload is
++                    // already in flight (getUrl updates at commit
++                    // time), so spec equality alone misses a
++                    // straddled navigation - evaluating into a
++                    // committing document is the #197/#199 SIGSEGV
++                    // class. Skip the tick; the next
++                    // onPageLoadFinished restarts the drain.
++                    if (tab.isLoading()) return;
+                     wc.evaluateJavaScript(DRAIN_JS,
+                             (JavaScriptCallback) result -> safeExec(
+                                     () -> handleDrained(

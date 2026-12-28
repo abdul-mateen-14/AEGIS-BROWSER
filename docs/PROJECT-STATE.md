@@ -5,8 +5,9 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-11-14 13:5x UTC (18:5x PKT)** — by main session (device review
-> wave 130 authored+validated+pushed; APK successor pending #79 verdict).
+> Last updated: **2026-12-28 10:2x UTC (15:2x PKT)** — by main session (r253 device
+> report triaged: native WebAuthn stack clean-reject = patch 285 + bridge load-state
+> guards = patch 286; APK #254 dispatched).
 
 ---
 
@@ -56,7 +57,30 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — LATEST LEDGER 2026-12-01 (read this first; older rows below are stale)
+## 4. Lane status — LATEST LEDGER 2026-12-28 (read this first; older rows below are stale)
+**UPDATE 2026-12-28 — r253 设备报告实锤 native WebAuthn 死点；patch 285+286（APK #254）：**
+- 报告（trace 1a2bc15a7c5e9bd9）：toggle ON → dock → aegis-id → 崩；aegis-id 先开 →
+  toggle ON → 点 Add passkey → 无反应 → 再崩。两个实验合起来定死根因。
+- 关键推断：282 移除了 toggle 时对当前 tab 的注入（resume-window 安全），先开的
+  门户页永远没有 polyfill → 站点自己的 navigator.credentials.create 直达 Chromium
+  原生 Android WebAuthn 栈（GmsCore Fido2，de-Googled 构建不存在）→ 进程死、无
+  Java trace —— 正是 r228/r231/r242-r244 的签名（264 的实锤结论复现）。门户
+  app.js 复核：WebAuthn 全部在按钮 click 内（:169 / :264），无 load 时调用 →
+  实验一（导航即崩）与实验二（按钮崩）都汇聚到原生栈这一条死路。
+- **patch 285**（首个 content/browser/webauth 补丁）：IS_ANDROID 下在 4 个入口
+  干净拒绝 —— MakeCredential / GetCredential 回 NOT_ALLOWED_ERROR（页面 promise
+  拒绝、浏览器存活）；IsUVPAA / conditional mediation 回 false。polyfill (246)
+  仍是唯一 WebAuthn 通道；desktop/iOS 语义不变。锚点取自 156 tag 原文件
+  （raw.githubusercontent 156.0.8078.79）；-Wno-unused-parameter 已核对
+  （compiler_BUILD.gn:1962，IS_ANDROID 守卫内参数不触发 -Werror）。
+- **patch 286**：POLYFILL(+150ms) 与 DRAIN(350ms) 两个 evaluateJavaScript 入口加
+  tab.isLoading() 提交窗口守卫（spec 相等在 getUrl 提交时更新前会漏过 in-flight
+  导航 = #197/#199 SIGSEGV 类）；install() 加 stale 页提示 toast（reload 激活），
+  只读 tab 检查、无页面 JS（282 安全保留）。null 惯用法与文件内已编译模式一致。
+- 校验：gen_285_286.py 锚点断言 + git apply --check/apply/反向 双补丁 OK；
+  patch_lint_includes + validate_patches 全链绿；246→286 链式 apply 干净
+  （bridge 867 行）。**APK #254 已 dispatch。**
+
 
 **UPDATE ~Dec-7 早 — #195 仍死、假说修正、patch 216（APK #196 @ 8cbd257）：**
 - 新 trail（4 个，3 次启动）：同样死在 toolbar-hidden 后 ~1s，**无任何
