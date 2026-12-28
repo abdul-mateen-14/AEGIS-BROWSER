@@ -105,6 +105,16 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   收敛回 213 前的基线再做窗口对齐。
 
 
+**UPDATE Dec-27a - #252 RED @ javac → 284 import 修复 + 新门禁，#253 派发：**
+- #252 失败：AegisMenuSheet 440/448/449 cannot find symbol AegisAdShield——283 把
+  瓦片从裸 prefs 读写换成盾的会话访问器，但没加 import（280 只读 prefs 无需类引用）。
+  与 #249 同类失败：跨文件新引用必须带上接线（281=GN 条目、284=java import）。
+- **284**：MenuSheet 补 `import org.chromium.chrome.browser.aegis.AegisAdShield;`。
+- 新本地门禁 scripts/aegis_import_check.py：扫描全部 aegis 类跨包引用，缺显式
+  import 即 FAIL（剥注释/字符串、先收 import 行再剥全限定、合并点续行——三轮迭代
+  后对当前树恰好收敛到真实违规集=0，即 PASS 25 类）。sanity 无法做跨文件解析，
+  此门禁堵住这类 CI 才暴露的失败。
+- 207/207、sanity PASS、lint OK、import check PASS。#253 @ 推送。
 **UPDATE Dec-26e - r251 仍崩 + 重启崩溃环 → 283 会话级广告盾 + trail 进 Share，#252 派发：**
 - 用户报告：r251 开开关仍崩，**重启后仍崩**。passkey 武装态是易失的（重启即清），
   282 后 toggle 时刻零页面 JS——武装路径无法解释启动崩溃环。
