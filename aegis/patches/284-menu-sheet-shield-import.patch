@@ -1,0 +1,17 @@
+# 284 - fix #252: import AegisAdShield in AegisMenuSheet
+# 283's menu tile calls the shield's session accessors; the import was
+# missing (280 read raw prefs and never referenced the class). Same
+# failure class as #249: new cross-file references need their wiring.
+# scripts/aegis_import_check.py now gates this locally.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisMenuSheet.java
+@@ -14,6 +14,9 @@
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.ChromeTabbedActivity;
++// AEGIS (patch 284): 283's tile edit references the shield's
++// session-scoped accessors - javac needs the import (run #252).
++import org.chromium.chrome.browser.aegis.AegisAdShield;
+ 
+ /**
+  * Aegis glass menu sheet (patch 100, spec Table 4): the page context header
