@@ -57,7 +57,49 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — LATEST LEDGER 2026-12-28 (read this first; older rows below are stale)
+## 4. Lane status — LATEST LEDGER 2026-12-29 (read this first; older rows below are stale)
+
+**UPDATE 2026-12-29 — r254 设备复盘：盾牌 toggle 也崩 = 同一 SIGSEGV 类的两处漏网；287+288+289（APK #257）：**
+- 设备报告（trace f0f0f83f）：passkey "still same crashing" + 新增 "optional
+  ad blocking 一开也崩" + 仍 "no crash log file in file manager"。两个 toggle
+  同症状 ⇒ 共同机制是 arming 后的 evaluateJavaScript 注入路径，不是 WebAuthn
+  原生栈本身；"无文件" ⇒ native 死亡（111 trap 只接 Java 异常，251 harvester
+  的 roots/延迟有洞）。
+- 证据链修复（**patch 287**，APK #255 已进包）：(a) onActivityResumed 打
+  "ui: resumed" —— 259 的 handover 用 trail 尾 "ui: paused" 判"干净后台"，
+  而 resume 从不打点，"暂停→回到应用→使用中死亡" 被误判为干净 → 静默；
+  (b) handover 同时写 aegis-crash-native-<millis>.txt（设备头 + verdict +
+  trail 尾 = 死亡步骤，文件管理器可见）；(c) harvester 立即跑 + 15s 复跑，
+  roots 增加 cache/Crashpad 与 cache/Crash Reports，MDMP 最小解析把致命信号
+  +PC 写进 dump 清单（.dmp 二进制不再必须上传才能定类）。
+- 285/286 进包实锤：#254 apply log 逐条 278/282/285/286 "Applying"，APK dex
+  内验到 286 字符串（"reload this…page to activate it"、"webauthn: step3
+  idle"、"webauthn: drain tick"）；#255 apply log 见 287 "Applying"。r254
+  的 APK = 18046102339，r255 = 18059100114。
+- 根因闭环（**patch 288**）：#197/#199 类（对 committing document evaluate）
+  在 286 后还剩两处未守卫 —— (a) AegisAdShield.apply Handler.post 后裸
+  evaluate（r254 "盾牌一开即崩" = load-finished 与 main-looper turn 之间起
+  了 client redirect）；(b) AegisWebAuthnBridge.finish 确认框 tap 后把响应
+  裸 evaluate 回页面（add-passkey 死点）。288: 盾牌 skip 该 turn（下次
+  loadFinished 重注入）；finish 3×400ms 重试后弃响应（下一轮注入重试 —— 丢
+  响应好过死浏览器）。
+- **patch 289**（设备请求 "passwords list 单行、点击展开"）：XML-only，
+  androidx PreferenceCategory initialExpandedChildrenCount=0 把 aegis_pw_list
+  的运行时行收进单个 Expand 行；0 条目时不渲染按钮。expandButtonTitle attr
+  在 androidx-main attrs.xml 不存在（已核对），不可用。锚点 = #255
+  settings-inventory 产物内的 aegis_passwords_preferences.xml（构建树真值）。
+- #256（09:27Z）dispatch 于未含 288/289 的 9f13c17（push 失败与 dispatch
+  竞态）→ 已 cancel（202）；**#257 = 52491297164 @ 2a923ed（287+288+289）**。
+- 流程教训：(1) sandbox recycle 再次把镜像回滚到 4cafe3b（旧 130-patch 树）
+  —— 仓库操作前必须核对 patch 计数并 reset --hard origin/main；错目录的
+  push（sandbox 根仓库）被 non-fast-forward 拒绝，无实害但会误判远端有新
+  提交。(2) git push 用直连 URL https://oauth2:<token>@github.com/...
+  （-c credential.helper 路径本次失效；API 一直有效）。(3) 209 的 section
+  hunks 降序（593→231→177）会让 GNU patch 错位：链式重建时按 old-start 排序
+  + --fuzz=0。AegisPasswordsSettings 的 27-patch 重建链在 228 对不齐（重复
+  代码块对齐歧义）—— 大 Java 文件别再用链式重建做锚点，改用 settings-
+  inventory 产物 / 目标 patch 的 "+" 侧真值。
+
 **UPDATE 2026-12-28 — r253 设备报告实锤 native WebAuthn 死点；patch 285+286（APK #254）：**
 - 报告（trace 1a2bc15a7c5e9bd9）：toggle ON → dock → aegis-id → 崩；aegis-id 先开 →
   toggle ON → 点 Add passkey → 无反应 → 再崩。两个实验合起来定死根因。
@@ -2204,6 +2246,14 @@ script any time the list gets cluttered (never deletes live runs, never touches 
 
 ## 10. Next actions queue (in order)
 
+0. **WAVE 287-289 pushed 2026-12-29 — APK #257 (52491297164) @ 2a923ed.**
+   证据 watchdog（resume 打点 + aegis-crash-native 落 Downloads + cache-dir
+   harvest roots + MDMP 信号解码）、最后两处未守卫 page-JS 关闭（shield
+   apply + webauthn finish 重试）、passwords 列表收进单行 Expand。设备
+   复测清单：(a) passkey toggle ON + 盾牌 ON 后导航/加 passkey；(b) 若再死，
+   Download/Aegis/ 现在必有 aegis-crash-native-*.txt / aegis-steps-*.txt ——
+   分享它；(c) 应用内 Settings > Passwords > Diagnostics & crash reports
+   兜底通道；(d) passwords 页确认 "Saved passwords" 单行 + Expand 的 UX。
 0. **DEVICE REVIEW WAVE 130 pushed 2026-11-14 (`130-aegis-fixwave.patch`)** — user
    tested the r70+ build on the Hot 60i (crash trap file + screen recording + 2
    screenshots). Fixes:
