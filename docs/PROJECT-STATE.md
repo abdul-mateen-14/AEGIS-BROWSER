@@ -59,6 +59,31 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-29 (read this first; older rows below are stale)
 
+**UPDATE 2026-12-29 (2) — r257 复盘 + 证据终局方案 290-292（APK #258 @ 28ac360）：**
+- 关键实锤：#257 apply log 证实 285/286/287/288/289 全部进包且编译绿，设备仍双
+  toggle 崩 ⇒ 剩余死点不在已守卫的 evaluateJavaScript 位点。不再猜——用证据说话。
+- **"no crash log file" 的三个根因**（patch 290 全部关闭）：(1) 263 把所有报告写进
+  Download/Aegis/ 子文件夹——该设备文件管理器不显示（用户看见过的旧文件全是裸插
+  入到 Downloads 根目录的）；(2) 259 的 handover 只在下次冷启动发布——用户崩溃后
+  几秒内查文件管理器当然没有；(3) 原生死亡在任何地方都留不下任何东西。
+  290 = 每条 breadcrumb 都把 trail 就地镜像到 Downloads 根目录的单一 MediaStore
+  行（aegis-live-trail.txt，裸插入=已证可见路径，重启按名找回该行不重复创建）；
+  会话启动把 v+lastUpdateTime 盖进 trail；每条守卫跳过路径（adshield/polyfill/
+  drain）都打点——任何死亡后文件最后一行就是死亡步骤，无需重启即可见。
+- 291：Legal information 两行标题去 Google（072 早已指向 Aegis legal 页，标题
+  仍写 Google）→ "Aegis Terms of Service" / "Aegis Privacy Policy"。
+- 292（设备请求"单独窗口/内页"）：Passwords 页新增 Manage passwords 行 → 弹窗
+  列表（AlertDialog+ListView，getAllCredentials 快照）；289 单行折叠保留。
+  fragment hunk 锚定 277 已进包上下文；新类 AegisPasswordListDialog + gni 注册。
+- ci：settings-inventory 产物扩展携带 aegis java 源码（重造文件时 111/228 这类
+  被整文件重写的补丁让链式回放失效——今后锚点用构建树真值）。
+- landing：legal 页导航 logo 换成 shield-A 标（旧通用盾牌 = 设备报的"logo 错误"）；
+  deploy-landing #18 已触发。
+- **设备复测指令**：装 r258 → 任意 toggle ON → 崩 → 立即开文件管理器 →
+  Downloads 根目录 aegis-live-trail.txt → 分享最后 10 行。顺带查
+  Download/Aegis/ 子文件夹——r253-r257 时代的 aegis-steps-*.txt 可能已经在那里。
+
+
 **UPDATE 2026-12-29 — r254 设备复盘：盾牌 toggle 也崩 = 同一 SIGSEGV 类的两处漏网；287+288+289（APK #257）：**
 - 设备报告（trace f0f0f83f）：passkey "still same crashing" + 新增 "optional
   ad blocking 一开也崩" + 仍 "no crash log file in file manager"。两个 toggle
