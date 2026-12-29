@@ -285,6 +285,7 @@ jobs:
             tar czf "$GITHUB_WORKSPACE/settings-inventory.tgz" \
               -C "$WORK/src" \
               chrome/android/java/res/xml \
+              chrome/android/java/src/org/chromium/chrome/browser/aegis \
               chrome/android/java/src/org/chromium/chrome/browser/settings \
               chrome/android/java/src/org/chromium/chrome/browser/preferences \
               chrome/browser/ui/android/strings \

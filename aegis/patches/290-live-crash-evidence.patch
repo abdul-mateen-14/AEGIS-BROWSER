@@ -1,0 +1,231 @@
+# 290 - LIVE crash evidence: the trail hits the file manager the
+# moment the process dies (2026-12-29)
+# Device r257 report: both toggles still crash and still "no clear
+# evidence". Three reasons the file manager showed nothing:
+# 1. 263 moved every report into Download/Aegis/ - a SUBFOLDER the
+#    device's file manager does not surface (the pre-263 files the
+#    user DID see were bare inserts into the Downloads ROOT);
+# 2. 259's handover publishes only at the NEXT cold start - the
+#    user checks the file manager seconds after the death;
+# 3. a native death leaves nothing anywhere until the restart.
+# 290 closes all three: every breadcrumb now mirrors the trail
+# into ONE in-place MediaStore row (aegis-live-trail.txt) in the
+# Downloads ROOT (bare insert = the proven-visible path), found
+# by name on restart so it never duplicates; the session start
+# stamps the exact build (v + lastUpdateTime) into the trail; and
+# every guarded skip path (adshield, polyfill, drain) breadcrumbs
+# itself, so the dying step is the file's last line.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -162,6 +162,23 @@
+         } catch (Throwable t) {
+             Log.e(TAG, "harvest start failed", t);
+         }
++        // AEGIS (patch 290): pin the exact build into the trail so
++        // every device report names the APK it died on.
++        try {
++            String vn = "";
++            long updated = 0;
++            try {
++                android.content.pm.PackageInfo pi =
++                        app.getPackageManager().getPackageInfo(
++                                app.getPackageName(), 0);
++                vn = pi.versionName;
++                updated = pi.lastUpdateTime;
++            } catch (Throwable ignored) {
++            }
++            breadcrumb("session start v=" + vn + " apkUpdated="
++                    + new Date(updated));
++        } catch (Throwable ignored) {
++        }
+     }
+ 
+     private static void report(Context app, Thread thread, Throwable t) {
+@@ -204,6 +221,12 @@
+                 "aegis-crash-" + System.currentTimeMillis() + ".txt");
+         writePrivate(app, text);
+         writePrivateNamed(app, text, "aegis-last-crash.txt");
++        // AEGIS (patch 290): the live trail now carries the crash
++        // report too, still within the dying process.
++        try {
++            mirrorLiveTrail(app);
++        } catch (Throwable ignored) {
++        }
+     }
+ 
+     // -------- safe mode (crash-count gate) --------
+@@ -237,6 +260,17 @@
+                     next.getBytes("UTF-8"));
+         } catch (Throwable ignored) {
+         }
++        // AEGIS (patch 290): LIVE evidence. The 259 handover only
++        // publishes at the NEXT cold start - the r254/r257 device
++        // checks the file manager immediately after the death and
++        // finds nothing. Mirror the trail to ONE MediaStore row in
++        // the Downloads ROOT (the pre-263 bare-insert path this
++        // device demonstrably shows) after every step, in place -
++        // after a hard native death the file is already there.
++        try {
++            mirrorLiveTrail(app);
++        } catch (Throwable ignored) {
++        }
+     }
+ 
+     private static void bumpCrashCount(Context app) {
+@@ -643,6 +677,113 @@
+         }
+     }
+ 
++    // -------- patch 290: live trail mirror --------
++
++    /** AEGIS (patch 290): writes the whole trail into ONE MediaStore
++     *  row (aegis-live-trail.txt) in the Downloads ROOT, in place.
++     *  The row is found by display name on every process start, so
++     *  restarts update the same file instead of flooding Downloads.
++     *  Never throws. */
++    private static void mirrorLiveTrail(Context app) {
++        try {
++            File trail = new File(app.getFilesDir(),
++                    "aegis_breadcrumb.txt");
++            String text = trail.exists()
++                    ? new String(java.nio.file.Files.readAllBytes(
++                            trail.toPath()), "UTF-8")
++                    : "";
++            String version = "";
++            try {
++                version = app.getPackageManager()
++                        .getPackageInfo(app.getPackageName(), 0)
++                        .versionName;
++            } catch (Throwable ignored) {
++            }
++            String blob = "AEGIS LIVE TRAIL - updated after every step;"
++                    + " visible immediately after a hard native death,"
++                    + " no restart needed (pkg " + app.getPackageName()
++                    + " " + version + ")\n" + text;
++            if (sLiveTrailUri == null) {
++                sLiveTrailUri = findLiveRow(app);
++            }
++            if (sLiveTrailUri == null) {
++                sLiveTrailUri = insertLiveRow(app);
++            }
++            if (sLiveTrailUri == null) return;
++            java.io.OutputStream os = null;
++            try {
++                os = app.getContentResolver().openOutputStream(
++                        sLiveTrailUri, "wt");
++                os.write(blob.getBytes("UTF-8"));
++                os.flush();
++            } finally {
++                if (os != null) {
++                    try {
++                        os.close();
++                    } catch (Exception ignored) {
++                    }
++                }
++            }
++        } catch (Throwable t) {
++            Log.e(TAG, "live trail mirror failed", t);
++        }
++    }
++
++    /** AEGIS (patch 290): the existing live-trail row, if any. */
++    private static Uri findLiveRow(Context app) {
++        try {
++            android.database.Cursor c =
++                    app.getContentResolver().query(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            new String[] {
++                                    MediaStore.MediaColumns._ID},
++                            MediaStore.MediaColumns.DISPLAY_NAME
++                                    + "=?",
++                            new String[] {"aegis-live-trail.txt"},
++                            null);
++            if (c == null) return null;
++            try {
++                if (c.moveToFirst()) {
++                    return android.content.ContentUris.withAppendedId(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            c.getLong(0));
++                }
++            } finally {
++                c.close();
++            }
++        } catch (Throwable ignored) {
++        }
++        return null;
++    }
++
++    /** AEGIS (patch 290): bare insert first - no RELATIVE_PATH, lands
++     *  in the Downloads ROOT exactly where the pre-263 files showed
++     *  up on this device; subfolder retry as the fallback. */
++    private static Uri insertLiveRow(Context app) {
++        try {
++            ContentValues cv = new ContentValues();
++            cv.put(MediaStore.Downloads.DISPLAY_NAME,
++                    "aegis-live-trail.txt");
++            cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
++            Uri uri = app.getContentResolver().insert(
++                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++            if (uri == null && Build.VERSION.SDK_INT
++                    >= Build.VERSION_CODES.Q) {
++                cv.put(MediaStore.Downloads.RELATIVE_PATH,
++                        android.os.Environment.DIRECTORY_DOWNLOADS
++                                + "/Aegis");
++                uri = app.getContentResolver().insert(
++                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++            }
++            return uri;
++        } catch (Throwable t) {
++            Log.e(TAG, "live trail insert failed", t);
++            return null;
++        }
++    }
++
++    private static Uri sLiveTrailUri;
++
+     // -------- patch 251: native-dump harvest --------
+ 
+     /** Publishes crashpad minidumps (SIGSEGV/SIGABRT evidence the Java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+@@ -104,7 +104,11 @@
+                             // report: shield toggle on -> app dies with
+                             // no log). The next onPageLoadFinished
+                             // re-applies the CSS.
+-                            if (t.isLoading()) return;
++                            if (t.isLoading()) {
++                                AegisCrashTrap.breadcrumb(
++                                        "adshield: skip committing doc");
++                                return;
++                            }
+                             AegisCrashTrap.breadcrumb("adshield: inject");
+                             wc.evaluateJavaScript(SHELL_JS, null);
+                         } catch (Throwable tr) {
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -414,7 +414,11 @@
+                             // load-finished; the next
+                             // onPageLoadFinished re-fires
+                             // injection.
+-                            if (t.isLoading()) return;
++                            if (t.isLoading()) {
++                                AegisCrashTrap.breadcrumb(
++                                        "webauthn: inject skip committing");
++                                return;
++                            }
+                             wc.evaluateJavaScript(POLYFILL_JS, null);
+                             startDrain(t, spec);
+                             toast("Passkey layer active on this page");
+@@ -469,7 +473,11 @@
+                     // committing document is the #197/#199 SIGSEGV
+                     // class. Skip the tick; the next
+                     // onPageLoadFinished restarts the drain.
+-                    if (tab.isLoading()) return;
++                    if (tab.isLoading()) {
++                        AegisCrashTrap.breadcrumb(
++                                "webauthn: drain skip committing");
++                        return;
++                    }
+                     wc.evaluateJavaScript(DRAIN_JS,
+                             (JavaScriptCallback) result -> safeExec(
+                                     () -> handleDrained(
