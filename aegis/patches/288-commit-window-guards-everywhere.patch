@@ -1,0 +1,85 @@
+# 288 - commit-window guards on the last unguarded page-JS sites
+# (2026-12-28)
+# Device r254: two toggles kill the app with no log. 286 guarded the
+# bridge's install-path POLYFILL and drain tick, but two sites of the
+# same #197/#199 SIGSEGV class (evaluateJavaScript into a committing
+# document) stayed open:
+# - AegisAdShield.apply posts to the main looper and evaluates with
+#   no isLoading check - the r254 'shield on -> app dies' is this
+#   site racing a client redirect that started after load-finished;
+# - AegisWebAuthnBridge.finish evaluates the response into the page
+#   after the confirm-dialog tap with no isLoading check - the
+#   add-passkey death when the portal navigates behind the dialog.
+# 288 closes both: the shield skips the turn (the next
+# onPageLoadFinished re-applies the CSS); the finish callback
+# retries for up to 1.2 s and then drops the response (the next
+# load re-injects; a dropped response beats a dead browser).
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+@@ -95,6 +95,16 @@
+                         try {
+                             WebContents wc = t.getWebContents();
+                             if (wc == null || wc.isDestroyed()) return;
++                            // AEGIS (patch 288): the shield's posted
++                            // runnable ran unguarded - a client
++                            // redirect may start between load-finished
++                            // and this main-looper turn, and evaluating
++                            // into a committing document is the
++                            // #197/#199 SIGSEGV class (the r254 device
++                            // report: shield toggle on -> app dies with
++                            // no log). The next onPageLoadFinished
++                            // re-applies the CSS.
++                            if (t.isLoading()) return;
+                             AegisCrashTrap.breadcrumb("adshield: inject");
+                             wc.evaluateJavaScript(SHELL_JS, null);
+                         } catch (Throwable tr) {
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -799,14 +799,39 @@
+             }
+             toast("Passkey request failed: " + reason);
+         }
+-        handler.post(() -> {
+-            try {
+-                WebContents wc = tab.getWebContents();
+-                if (wc == null || wc.isDestroyed()) return;
+-                wc.evaluateJavaScript("window.__aegisWebauthnFinish('"
+-                        + reqId + "'," + ok + ",'" + payload + "')", null);
+-            } catch (Throwable t) {
+-                AegisCrashTrap.breadcrumb("webauthn finish threw: " + t);
++        // AEGIS (patch 288): the finish callback is the LAST
++        // page-JS touch of a captured request and ran unguarded - a
++        // navigation or reload between the dialog tap and this posted
++        // runnable evaluates into a committing document (the
++        // #197/#199 SIGSEGV class, the add-passkey death). Guarded
++        // with a short retry: deliver the response once the document
++        // settles; after 3 tries drop it - the next load re-injects
++        // and the user retries. A dropped response beats a dead
++        // browser.
++        handler.post(new Runnable() {
++            private int tries;
++            @Override public void run() {
++                try {
++                    WebContents wc = tab.getWebContents();
++                    if (wc == null || wc.isDestroyed()) return;
++                    if (tab.isLoading()) {
++                        if (++tries <= 3) {
++                            handler.postDelayed(this, 400);
++                        } else {
++                            AegisCrashTrap.breadcrumb(
++                                    "webauthn finish dropped: page"
++                                    + " never settled");
++                        }
++                        return;
++                    }
++                    wc.evaluateJavaScript(
++                            "window.__aegisWebauthnFinish('"
++                            + reqId + "'," + ok + ",'" + payload + "')",
++                            null);
++                } catch (Throwable t) {
++                    AegisCrashTrap.breadcrumb(
++                            "webauthn finish threw: " + t);
++                }
+             }
+         });
+     }
