@@ -1,0 +1,305 @@
+# 296 - trap arming redundancy + on-device arm telemetry (2026-12-31)
+#
+# The r261 diagnostics screenshot (user, 12/31) decodes to a trap that
+# NEVER RAN, not a storage failure: the live-trail line is the 295-only
+# format ("direct file MISSING; MediaStore row: MISSING; last mirror: no
+# mirror attempted yet") = APK is r261 (b6701c8), and the last-mirror
+# field sits at its INITIAL value - mirrorLiveTrail never executed in
+# that process. "Breadcrumb trail: empty" means the app-private
+# aegis_breadcrumb.txt was never written since install, i.e. install()
+# never ran in ANY session of this install (only install() and the
+# lifecycle callbacks it registers write it). All counters at 0 agree.
+# => 263/294/295 were downstream of writers that never executed; the
+#    device breaks BOTH existing arm sites although both apply in-tree
+#    (verified by replaying 111..295 onto the 156.0.8078.79 upstream
+#    tree: ChromeApplicationImpl.onCreate calls install() directly).
+# Fix, defense in depth:
+# 1. AegisInitProvider (NEW, manifest-declared): ContentProvider.onCreate
+#    runs BEFORE Application.onCreate in every process - the OS-guaranteed
+#    arming pipeline, independent of the Application wiring.
+# 2. install(context, site) records WHICH site armed it; "session start"
+#    breadcrumb + log line carry the site.
+# 3. AegisPasswordsSettings.onCreatePreferences arms (site
+#    "passwords-settings") - a direct static call that R8 demonstrably
+#    keeps (the dialog already calls diagnosticsSummary the same way).
+# 4. diagnosticsSummary: reports "Trap arm state: ...", arms from the
+#    dialog itself (site "diagnostics-dialog") if still unarmed, and
+#    forces one live-trail write attempt so the Downloads outcome is
+#    measured in the dialog, plus memory-pressure and own-logcat tail
+#    appended to the Copy/Share payload.
+# Validation: staged r261 base (replayed chain) + git apply --check
+# (see scripts/build_patch296.py) + brace/paren balance on touched java.
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index b8c1b32..ec87d9d 100755
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -106,6 +106,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/actor/LiveBackgroundTab.java",
+   "java/src/org/chromium/chrome/browser/announcement/AnnouncementNotificationManager.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java",
++  "java/src/org/chromium/chrome/browser/aegis/AegisInitProvider.java",
+   "java/src/org/chromium/chrome/browser/app/ChromeActivity.java",
+   "java/src/org/chromium/chrome/browser/app/MainLayoutSwitcher.java",
+   "java/src/org/chromium/chrome/browser/app/appmenu/AppMenuItemTheme.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 276130d..45e51ac 100755
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1464,6 +1464,13 @@ by a child template that "extends" this file.
+ 
+       <!-- These providers are declared in the base module to give the chrome
+            split preloader more time to work. -->
++      <!-- AEGIS (patch 296): arm the crash trap at process start -
++           providers init before Application.onCreate in every process,
++           so arming no longer depends on the Application wiring the
++           r261 device demonstrably never executed. -->
++      <provider android:name="org.chromium.chrome.browser.aegis.AegisInitProvider"
++          android:authorities="{{ manifest_package }}.aegis.INIT"
++          android:exported="false" />
+       <provider android:name="org.chromium.chrome.browser.util.ChromeFileProvider"
+           android:authorities="{{ manifest_package }}.FileProvider"
+           android:exported="false"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+index 08cab38..af450d3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -36,6 +36,14 @@ import java.util.Locale;
+ public final class AegisCrashTrap {
+     private static final String TAG = "AegisCrashTrap";
+     private static boolean sInstalled;
++    /** AEGIS (patch 296): which call site armed the trap. The r261
++     *  device screenshot (mirror "no mirror attempted yet", empty
++     *  trail, all counters 0) proved install() never ran on that
++     *  device although both compile-time sites apply in-tree. The
++     *  dialog now prints the arm state so the next report names the
++     *  link that failed instead of leaving us blind. */
++    private static String sArmSite =
++            "NOT ARMED - install() has not run in this process";
+     private static final int SAFE_MODE_THRESHOLD = 3;
+     private static android.content.Context sApp;
+ 
+@@ -43,10 +51,19 @@ public final class AegisCrashTrap {
+ 
+     /** Call once, as early as possible (Application.attachBaseContext). */
+     public static void install(Context context) {
++        install(context, "unknown");
++    }
++
++    /** AEGIS (patch 296): arming records WHICH entry point fired - the
++     *  attachBaseContext reflection, the Impl onCreate direct call, the
++     *  patch-296 ContentProvider, the settings page, or the diagnostics
++     *  dialog itself. Redundant sites make one silent failure survivable. */
++    public static void install(Context context, String site) {
+         if (sInstalled) {
+             return;
+         }
+         sInstalled = true;
++        sArmSite = "armed by: " + site;
+         sApp = context.getApplicationContext();
+         final Context app = context.getApplicationContext();
+         // AEGIS (patch 259): hand over the previous run's trail. An
+@@ -134,7 +151,8 @@ public final class AegisCrashTrap {
+                         previous.uncaughtException(thread, throwable);
+                     }
+                 });
+-        Log.i(TAG, "installed (Aegis crash trap armed)");
++        Log.i(TAG, "installed via " + site
++                + " (Aegis crash trap armed)");
+         // Patch 240: the patch-213 trail (breadcrumbs + Downloads
+         // publishes) is gone - the build-189 crash it chased is solved.
+         // AEGIS (patch 251): native-dump harvester. Chromium's crashpad
+@@ -175,8 +193,8 @@ public final class AegisCrashTrap {
+                 updated = pi.lastUpdateTime;
+             } catch (Throwable ignored) {
+             }
+-            breadcrumb("session start v=" + vn + " apkUpdated="
+-                    + new Date(updated));
++            breadcrumb("session start armed-by=" + site + " v=" + vn
++                    + " apkUpdated=" + new Date(updated));
+         } catch (Throwable ignored) {
+         }
+     }
+@@ -312,6 +330,29 @@ public final class AegisCrashTrap {
+      *  and shares it with no permissions at all. */
+     public static String diagnosticsSummary(Context app) {
+         StringBuilder sb = new StringBuilder();
++        // AEGIS (patch 296): the r261 device proved the trap never
++        // armed at startup. Opening diagnostics now (a) reports the
++        // arm state, (b) arms the trap in-process as a last-resort
++        // site, and (c) forces one live-trail write attempt so the
++        // Downloads outcome is MEASURED here instead of guessed at.
++        boolean wasArmed = sInstalled;
++        try {
++            if (!wasArmed) {
++                install(app, "diagnostics-dialog");
++            }
++        } catch (Throwable ignored) {
++        }
++        try {
++            mirrorLiveTrail(app);
++        } catch (Throwable ignored) {
++        }
++        sb.append("Trap arm state: ").append(sArmSite);
++        if (!wasArmed) {
++            sb.append("  (Application wiring did NOT arm it at startup;"
++                    + " armed just now by this dialog)");
++        }
++        sb.append('\n');
++        sb.append("Process: ").append(processName()).append('\n');
+         int crashes = crashCount(app);
+         sb.append("Trapped java crashes this install: ")
+                 .append(crashes).append('\n');
+@@ -401,6 +442,32 @@ public final class AegisCrashTrap {
+         for (String fn : pk.subList(from, pkCount)) {
+             sb.append("  ").append(fn).append('\n');
+         }
++        // AEGIS (patch 296): memory pressure - the r260/r261 portal
++        // reload death is dialog-less and Java-silent, the classic
++        // LMK/SIGKILL signature; heap state at report time is the
++        // cheapest proxy the app can measure itself.
++        try {
++            android.app.ActivityManager am =
++                    (android.app.ActivityManager) app.getSystemService(
++                            Context.ACTIVITY_SERVICE);
++            android.app.ActivityManager.MemoryInfo mi =
++                    new android.app.ActivityManager.MemoryInfo();
++            am.getMemoryInfo(mi);
++            sb.append("\nMemory: avail ")
++                    .append(mi.availMem / (1024 * 1024)).append(" MB / ")
++                    .append(mi.totalMem / (1024 * 1024))
++                    .append(" MB, kill threshold ")
++                    .append(mi.threshold / (1024 * 1024))
++                    .append(" MB, lowMemory=").append(mi.lowMemory)
++                    .append('\n');
++        } catch (Throwable memErr) {
++            sb.append("\nMemory: unavailable (").append(memErr)
++                    .append(")\n");
++        }
++        // AEGIS (patch 296): the app may read its OWN logcat lines - the
++        // last AEGIS/chromium lines before a death explain more than any
++        // counter. Empty on locked-down ROMs; the report says so.
++        sb.append(logcatTail());
+         sb.append("\n---- last crash report ----\n");
+         try {
+             if (last.exists()) {
+@@ -977,6 +1044,45 @@ public final class AegisCrashTrap {
+         return sb.toString();
+     }
+ 
++    /** AEGIS (patch 296): best-effort tail of this app's own logcat
++     *  lines (logd filters per-uid; other apps' lines are invisible).
++     *  Never throws. */
++    private static String logcatTail() {
++        Process p = null;
++        try {
++            p = Runtime.getRuntime().exec(new String[] {
++                    "logcat", "-d", "-t", "500"});
++            java.io.BufferedReader r = new java.io.BufferedReader(
++                    new java.io.InputStreamReader(p.getInputStream(),
++                            "UTF-8"));
++            StringBuilder out = new StringBuilder();
++            String line;
++            int kept = 0;
++            while ((line = r.readLine()) != null) {
++                String low = line.toLowerCase(Locale.US);
++                if (low.contains("aegis") || low.contains("chromium")
++                        || low.contains("cr_")
++                        || low.contains("androidruntime")
++                        || low.contains("lowmemorykiller")
++                        || low.contains("fatal")) {
++                    out.append(line).append('\n');
++                    kept++;
++                    if (kept >= 120 || out.length() > 12000) break;
++                }
++            }
++            r.close();
++            if (kept == 0) {
++                return "\nLogcat: no matching lines (or blocked)\n";
++            }
++            return "\nLogcat (AEGIS/chromium lines, last " + kept
++                    + "):\n" + out;
++        } catch (Throwable t) {
++            return "\nLogcat: unavailable (" + t + ")\n";
++        } finally {
++            if (p != null) p.destroy();
++        }
++    }
++
+     // -------- patch 251: native-dump harvest --------
+ 
+     /** Publishes crashpad minidumps (SIGSEGV/SIGABRT evidence the Java
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisInitProvider.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisInitProvider.java
+new file mode 100644
+index 0000000..7721862
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisInitProvider.java
+@@ -0,0 +1,48 @@
++// AEGIS (patch 296): ContentProvider arming. The framework installs
++// providers BEFORE Application.onCreate in every process, so this arms
++// the crash trap on a pipeline the OS itself guarantees - independent
++// of SplitChromeApplication.attachBaseContext (patch 111 reflection)
++// and ChromeApplicationImpl.onCreate (patch 111 direct call), which the
++// r261 device demonstrably never executed (diagnostics screenshot:
++// mirror "no mirror attempted yet", trail empty, all counters 0).
++package org.chromium.chrome.browser.aegis;
++
++import android.content.ContentProvider;
++import android.content.ContentValues;
++import android.database.Cursor;
++import android.net.Uri;
++
++/** Arms the crash trap at process start, before any app code runs. */
++public class AegisInitProvider extends ContentProvider {
++    @Override
++    public boolean onCreate() {
++        try {
++            AegisCrashTrap.install(getContext(), "content-provider");
++        } catch (Throwable ignored) {
++        }
++        return true;
++    }
++
++    @Override public Cursor query(Uri uri, String[] projection,
++            String selection, String[] args, String order) {
++        return null;
++    }
++
++    @Override public String getType(Uri uri) {
++        return null;
++    }
++
++    @Override public Uri insert(Uri uri, ContentValues values) {
++        return null;
++    }
++
++    @Override public int delete(Uri uri, String selection,
++            String[] args) {
++        return 0;
++    }
++
++    @Override public int update(Uri uri, ContentValues values,
++            String selection, String[] args) {
++        return 0;
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+index 7ddd1dd..c5be74c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordsSettings.java
+@@ -124,6 +124,15 @@ public class AegisPasswordsSettings extends ChromeBaseSettingsFragment
+ 
+     @Override
+     public void onCreatePreferences(@Nullable Bundle bundle, @Nullable String s) {
++        // AEGIS (patch 296): arm the trap from the settings page too -
++        // the r261 device never executed the Application-level arm
++        // sites, so every aegis entry point now installs it directly.
++        try {
++            AegisCrashTrap.install(
++                    requireContext().getApplicationContext(),
++                    "passwords-settings");
++        } catch (Throwable ignored) {
++        }
+         mPageTitle.set("Passwords & passkeys");
+         SettingsUtils.addPreferencesFromResource(this, R.xml.aegis_passwords_preferences);
+         PrefService prefs = UserPrefs.get(getProfile());

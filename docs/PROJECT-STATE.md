@@ -60,6 +60,41 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-30 (read this first; older rows below are stale)
 
+**UPDATE 2026-12-31 — r261 设备截图判定：trap 从未 arm（storage 理论被推翻）+ 296（296-trap-arming-redundancy.patch，本地就绪，push 被 token 401 挡住）：**
+- **设备 Diagnostics 截图解码（决定性）**：LIVE trail 行为 "direct file MISSING; MediaStore
+  row: MISSING; last mirror: no mirror attempted yet" —— (a) 前缀 "direct file" 是 295 独有
+  格式 ⇒ 设备确在 r261（b6701c8，构建无问题）；(b) "no mirror attempted yet" 是
+  sLiveTrailStatus 的**初始值** ⇒ mirrorLiveTrail 在该进程从未执行；(c) "Breadcrumb trail:
+  empty" ⇒ 私有 aegis_breadcrumb.txt 自安装以来从未被写 ⇒ install() 在本 APK 的**任何**
+  会话都没跑过；(d) 全部计数 0（java crash/minidump/last report）一致佐证。
+- **结论**：263/294/295 的 storage 修复全是"从未执行的写入器"的下游 —— 设备把两个既有
+  arm 位点（SplitChromeApplication.attachBaseContext 反射 + ChromeApplicationImpl.onCreate
+  直调）都静默失效了，尽管两者都在构建树里（已用 156.0.8078.79 上游缓存回放 111→295 逐
+  文件验证：onCreate 直调在树内）。on-device 为何失效未知（无 logcat；artifact 拉 R8 mapping
+  需 token）。崩溃根因仍未知 —— 证据链第一优先不变。
+- **296 修复（防御纵深，全部 replay 验证 git apply --check 绿）**：
+  (1) 新增 AegisInitProvider（manifest 声明，`{{ manifest_package }}.aegis.INIT`）——
+  ContentProvider.onCreate 在 Application.onCreate 之前、每个进程必然执行 = OS 保证的
+  arm 管线，不再依赖被设备绕过的两处 Application 接线；
+  (2) install(context, site) 记录 arm 位点，"session start" breadcrumb + log 带位点；
+  (3) AegisPasswordsSettings.onCreatePreferences 直调 arm（site "passwords-settings"，
+  与 dialog 同为直调引用，R8 已证明保留）；
+  (4) diagnosticsSummary：打印 "Trap arm state: ..."；若未 arm 则当场 arm（site
+  "diagnostics-dialog"）并强制一次 live-trail 写入（Downloads 结果当场实测）；
+  Copy/Share payload 新增内存压力（availMem/threshold/lowMemory）+ 本 app 自身 logcat
+  尾巴（logcat -d -t 500 过滤 aegis/chromium/cr_/fatal，LMK/SIGKILL 旁证）。
+  生成器 scripts/build_patch296.py（staged r261 base → rep 唯一性断言 → git diff --cached
+  → 独立 valrepo git apply --check + marker 扫描 + 括号平衡）。
+- **阻塞：gh PAT 401 Bad credentials（fine-grained 93 字符，格式完好 = 已过期/被撤销）**
+  → 无法 push 296 / 无法 dispatch #262 / 无法下载 artifact。等用户新 PAT（repo
+  Contents RW + Actions RW）后：commit 本地已就绪（aegis/patches/296-*.patch +
+  docs），push 后用 dispatch_flavor.py 或 curl POST dispatches（ref=main 必带
+  chromium_version 156.0.8078.79）。
+- **下一步（设备，PAT 恢复后）**：装 #262 → 开 Settings→Passwords→Diagnostics 看新增
+  "Trap arm state:" 行（若 "NOT ARMED ... armed just now by this dialog" = Application
+  接线确实死的，provider 位点将在下次冷启动证明自己）→ 复现 portal reload 崩溃 →
+  看 Downloads 根 aegis-live-trail.txt（dying step）+ Copy 后把全文贴回来（含 logcat）。
+
 **UPDATE 2026-12-30 (3) — r260 视频判定 + no-log-file 根因钉死 + 295（APK #261 全绿）：**
 - **r260 全绿书面实锤**：job log 163213203660 逐行 Applying 290/291/292/293/294 全成功；
   artifact 18236564312（r260 APK 140MB）。APK 分发渠道 = workflow artifact（draft release
