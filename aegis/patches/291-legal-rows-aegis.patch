@@ -1,12 +1,17 @@
 # 291 - legal rows de-Google: the titles follow the targets
-# (2026-12-29)
+# (2026-12-29, r258 fix)
 # Device report: the Legal information page still reads 'Google
 # Terms of Service' / 'Google Privacy Policy' although 072 already
 # points both rows at the Aegis legal page. 291 renames the two
 # title strings (Aegis Terms of Service / Aegis Privacy Policy);
 # the Aegis & ChromeOS additional-terms row is untouched (it has
-# no Google wording). Anchors are the untouched upstream 156 text
-# (only 072 ever touched this grd block).
+# no Google wording).
+# r258 failure: the hunk context carried the UPSTREAM URL lines
+# around both titles, but 072 had already rewritten those URL
+# lines to the aegis-browser.pages.dev legal page - context did
+# not match the patched file. Context below is the post-072 text
+# (verified against the full 072->188 grd chain on upstream
+# 156.0.8078.79).
 --- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
 +++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
 @@ -2241,8 +2241,8 @@
@@ -19,10 +24,10 @@
 +        Aegis Terms of Service
        </message>
        <message name="IDS_GOOGLE_TERMS_OF_SERVICE_URL" desc="URL for Google terms of service" translateable="false">
-         https://policies.google.com/terms/embedded
+         https://aegis-browser.pages.dev/help/legal.html#terms
 @@ -2256,8 +2256,8 @@
        <message name="IDS_CHROME_ADDITIONAL_TERMS_OF_SERVICE_URL" desc="URL for Chrome and ChromeOS additional terms of service" translateable="false">
-         https://www.google.com/chrome/terms/
+         https://aegis-browser.pages.dev/help/legal.html#terms
        </message>
 -      <message name="IDS_PRIVACY_POLICY_TITLE" desc="Title for the Google privacy policy">
 -        Google Privacy Policy
@@ -30,4 +35,4 @@
 +        Aegis Privacy Policy
        </message>
        <message name="IDS_GOOGLE_PRIVACY_POLICY_URL" desc="URL for the Google privacy policy" translateable="false">
-         https://policies.google.com/privacy
+         https://aegis-browser.pages.dev/help/legal.html#privacy

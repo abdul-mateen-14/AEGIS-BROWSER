@@ -5,9 +5,10 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-28 10:2x UTC (15:2x PKT)** — by main session (r253 device
-> report triaged: native WebAuthn stack clean-reject = patch 285 + bridge load-state
-> guards = patch 286; APK #254 dispatched).
+> Last updated: **2026-12-30 UTC (r258 失败诊断 + 291 修复 + APK #259)** — by main
+> session (#258 died at patch-apply: 291 grd hunk context carried upstream URL lines
+> that 072 had already rewritten; fixed + chain-verified; 290/292 anchors proven
+> against real build tree via git-apply replay).
 
 ---
 
@@ -57,7 +58,29 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — LATEST LEDGER 2026-12-29 (read this first; older rows below are stale)
+## 4. Lane status — LATEST LEDGER 2026-12-30 (read this first; older rows below are stale)
+
+**UPDATE 2026-12-30 — r258 "apk failed" 诊断闭环 + 291 修复（APK #259）：**
+- 失败点实锤（job log 162503788108）：patch 001-290 全部 apply 通过，#258 死在
+  **291 grd hunk**（error: patch failed: android_chrome_strings.grd:2241）——292
+  根本没被尝试（头号嫌疑 292 是错的，291 才是元凶）。
+- 根因：291 hunk 的上下文行写了上游 URL（policies.google.com/terms/embedded、
+  chrome/terms/、policies.google.com/privacy），而 072 早已把这三行改成
+  aegis-browser.pages.dev/help/legal.html#terms/#privacy —— apply 时上下文不匹配。
+  "只有 072 动过该 grd 块" 没错，错的是把"锚=上游原文"当成了结论。
+- 修复：291 上下文改为 post-072 文本。验证方法（新工具链，比 fuzz dry-run 强）：
+  (a) 从 googlesource 拉 156.0.8078.79 上游 grd/gni 真值；(b) reconstruct_file.py
+  升级——patch --forward 会静默跳过它误判为已应用的大 hunk（209 的 hunk2/3 就是
+  这么丢的），改用 git apply + 按 hunk 头声明计数截断 hunk 体（丢弃节间杂散空行，
+  允许 hunk 重排）；(c) 全链回放：grd 链 072→188、java 链 130→281（27 补丁链首次
+  全通）、gni 链 054→281 全部 apply 通过；(d) XML 回放结果与 #257 settings-
+  inventory 构建树真值 diff 逐字节一致 = 回放方法自证；(e) 291/292 每个目标文件
+  section 用 git apply --check 过关（CI 同款严格度）。
+- 292 锚点实锤：gni hunk @@ -74,4 +74,5 @@ 与真实 74-77 行逐行吻合（281 插入
+  AegisAdShield 后恰好就在 74）；fragment hunk 落点=277 webauthn switch 块后，
+  mBridge.getAllCredentials()/getUsername()/getUrl().getSpec() 与既有代码同款；
+  XML 插入点=289 折叠注释与 PreferenceCategory 之间，产物 XML well-formed。
+- 教训入册："手写 hunk 行号" 不可信，"链式回放到构建树真值" 才是验收标准。
 
 **UPDATE 2026-12-29 (2) — r257 复盘 + 证据终局方案 290-292（APK #258 @ 28ac360）：**
 - 关键实锤：#257 apply log 证实 285/286/287/288/289 全部进包且编译绿，设备仍双
@@ -72,6 +95,7 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   drain）都打点——任何死亡后文件最后一行就是死亡步骤，无需重启即可见。
 - 291：Legal information 两行标题去 Google（072 早已指向 Aegis legal 页，标题
   仍写 Google）→ "Aegis Terms of Service" / "Aegis Privacy Policy"。
+  （r258 修正：上下文必须用 post-072 的 aegis URL 行，见 2026-12-30 UPDATE。）
 - 292（设备请求"单独窗口/内页"）：Passwords 页新增 Manage passwords 行 → 弹窗
   列表（AlertDialog+ListView，getAllCredentials 快照）；289 单行折叠保留。
   fragment hunk 锚定 277 已进包上下文；新类 AegisPasswordListDialog + gni 注册。
