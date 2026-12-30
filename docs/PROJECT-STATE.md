@@ -5,10 +5,10 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-30 (2) UTC (r259 全绿实锤 + 293/294 发航 APK #260)** — by main
-> session (#258 died at patch-apply: 291 grd hunk context carried upstream URL lines
-> that 072 had already rewritten; fixed + chain-verified; 290/292 anchors proven
-> against real build tree via git-apply replay).
+> Last updated: **2026-12-30 (3) UTC (r260 设备视频判定 + no-log-file 根因钉死 + 295 发航 APK #261 全绿)** — by cron
+> verdict pass（#260 verdict cron 592020）。上一位：(2) r259 全绿实锤 + 293/294 发航 #260。
+> 关键新事实：设备视频证实用户已在 r260 上（非旧判定的 r257）；证据管线两个结构性漏洞
+>（263 子文件夹 + MediaStore insert 失效）已由 295 关闭：直接 File 写 Download ROOT。
 
 ---
 
@@ -59,6 +59,36 @@ Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints st
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
 ## 4. Lane status — LATEST LEDGER 2026-12-30 (read this first; older rows below are stale)
+
+**UPDATE 2026-12-30 (3) — r260 视频判定 + no-log-file 根因钉死 + 295（APK #261 全绿）：**
+- **r260 全绿书面实锤**：job log 163213203660 逐行 Applying 290/291/292/293/294 全成功；
+  artifact 18236564312（r260 APK 140MB）。APK 分发渠道 = workflow artifact（draft release
+  停留在 r223）；设备 5:09 PM 已成功下载 r260 APK —— 下载路径本身可用。
+- **设备视频（17:22 WhatsApp video）逐帧判定：用户已在 r260 上测**——密码页出现 293 独有
+  字符串 "No saved passwords yet - tap to open the window"（推翻 (2) 的 r257 判定）。新 UI
+  在设备上活着。密码编辑器（Edit password / Delete / Reveal / Copy）随 293 已在设备 ——
+  用户没存过密码所以列表空，功能本身没缺席。
+- **视频崩溃时刻**：Aegis ID portal reload 骨架屏（00:19）→ 直接回桌面（00:22），无对话框；
+  随后 app 内 Downloads 只有 r260 APK，无任何 evidence 文件。
+- **“no log file” 根因钉死（两个结构性漏洞，静态审计 trap 111→294 全链）**：
+  (a) 263 起 writeToDownloads 用 RELATIVE_PATH Download/Aegis —— crash 报告/handover
+      (aegis-steps-*/aegis-crash-native-*)/minidump harvest 全部落子文件夹，本机文件管理器
+      从不显示（12/10 起 evidence 全黑的原因，与 MediaStore 无关）；
+  (b) 294 的 bare/root MediaStore insert 在本机不建行（疑似 HyperOS MediaProvider 行为
+      变化；pre-263 的可见文件证明 bare insert 曾工作）→ live trail 静默失败，只有
+      Diagnostics 里一行没人看的状态。
+- **295 关闭（b6701c8）**：所有证据路径（live trail / writeToDownloads /
+  writeToDownloadsBinary / legacyDownload）改为 java.io.File 直写 public Download ROOT
+  优先（R+ 无需权限，FUSE 即时入 MediaStore，任何文件管理器可见）；294 阶梯留作 fallback，
+  insertDownload 重排 bare → Download/ ROOT → 子文件夹（最后）；每会话首次 trail 结果 Toast
+  （"AEGIS log ok: Downloads/aegis-live-trail.txt" / 失败指引 Diagnostics）；
+  liveTrailStatus 先报 direct file 再报 MediaStore 行。
+- **验证**：295 以 r260 构建树（settings-inventory artifact 18235812275 解包）为 base，
+  git apply --check 全绿 + 括号平衡检查；APK #261（run 52752069908, job 163271265485）全绿，
+  Applying 295 书面实锤，artifact 18245998156（r261 APK）。
+- **下一步（设备）**：装 r261 → 复现崩溃 → 期待 Toast（成功=AEGIS log ok / 失败=原因）→
+  文件管理器 Downloads 根取 aegis-live-trail.txt（最后一行 = dying step）+ Diagnostics
+  截图（crash 计数/minidump 计数）→ 首次拿到崩溃 dying step，定位崩溃。
 
 **UPDATE 2026-12-30 (2) — r259 结论 + 设备二报 + 293/294（APK #260）：**
 - **r259 全绿实锤**：job log 逐行见 Applying 290/291/292 全部成功；APK dex 内验到 aegis-live-trail.txt 字符串、弹窗字符串（No saved passwords yet / Password store is still starting / pw dialog threw）、aegis_pw_manage key；resources.arsc 内验到 Manage passwords、 Aegis Terms of Service、Aegis Privacy Policy。**APK 里什么都在。**
