@@ -1,0 +1,273 @@
+# 295 - live evidence to the Download ROOT via direct File writes
+# (2026-12-30)
+# Device r260 report (video): the app still dies during the portal
+# reload and the file manager still shows no log file of any kind -
+# even though 290/294 shipped the live trail and 294 shipped the
+# diagnostics answer. Two structural holes left:
+# (a) every handover/crash/minidump write still went through the 263
+#     writer: RELATIVE_PATH Download/Aegis - a SUBFOLDER this device's
+#     file manager never surfaces, so even a captured report stays
+#     invisible forever;
+# (b) the live trail's bare/root MediaStore inserts evidently produce
+#     no row on this device any more (HyperOS MediaProvider behavior),
+#     and the only failure trace was a diagnostics line nobody sees.
+# 295 closes both: a plain java.io.File write into the public
+# Downloads ROOT is now step one of EVERY evidence path (allowed
+# without permission on R+, FUSE registers it in MediaStore at once,
+# visible in every file manager) - for the live trail, for crash
+# reports, for handover files and for harvested minidumps; the 294
+# MediaStore ladder stays as fallback with the subfolder demoted to
+# last resort; insertDownload is reordered bare -> Download/ ROOT ->
+# Download/Aegis; and the trail outcome is announced ONCE per session
+# as a toast ("AEGIS log ok: Downloads/aegis-live-trail.txt" / the
+# failure pointer), so "why is there no log file" can never again be
+# a silent question.
+
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -465,9 +465,27 @@ public final class AegisCrashTrap {
+         }
+     }
+ 
+-    /** MediaStore.Downloads insert: no permission needed on API 29+. */
++    /** AEGIS (patch 295): every evidence write lands at the public
++     *  Downloads ROOT via a direct File write first (allowed without
++     *  any permission on R+, visible instantly in every file
++     *  manager), MediaStore insert second, legacy file last. The 263
++     *  subfolder choice hid every report from this device's file
++     *  manager - never again. */
+     private static void writeToDownloads(
+             Context app, String text, String name) {
++        try {
++            File dir = android.os.Environment
++                    .getExternalStoragePublicDirectory(
++                            android.os.Environment.DIRECTORY_DOWNLOADS);
++            FileOutputStream fos = new FileOutputStream(
++                    new File(dir, name));
++            fos.write(text.getBytes("UTF-8"));
++            fos.flush();
++            fos.close();
++            return;
++        } catch (Throwable directErr) {
++            Log.e(TAG, "direct download write failed", directErr);
++        }
+         OutputStream os = null;
+         try {
+             Uri uri = insertDownload(app, name, "text/plain");
+@@ -498,22 +516,44 @@ public final class AegisCrashTrap {
+      *  must still leave a visible file. */
+     private static Uri insertDownload(
+             Context app, String name, String mime) {
++        // AEGIS (patch 295): bare insert FIRST (the no-RELATIVE_PATH
++        // insert that produced every file this device showed before
++        // 263), then the explicit Download/ ROOT, and only then the
++        // Download/Aegis subfolder - a file manager that never
++        // surfaces subfolders must not be the first destination.
+         try {
++            ContentValues cv = new ContentValues();
++            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
++            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
++            try {
++                Uri bare = app.getContentResolver().insert(
++                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++                if (bare != null) return bare;
++            } catch (Throwable bareErr) {
++                Log.i(TAG, "bare insert rejected: " + bareErr);
++            }
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                ContentValues cv = new ContentValues();
+-                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+-                cv.put(MediaStore.Downloads.MIME_TYPE, mime);
++                cv.put(MediaStore.Downloads.RELATIVE_PATH,
++                        android.os.Environment.DIRECTORY_DOWNLOADS
++                                + "/");
++                try {
++                    Uri root = app.getContentResolver().insert(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            cv);
++                    if (root != null) return root;
++                } catch (Throwable rootErr) {
++                    Log.i(TAG, "root insert rejected: " + rootErr);
++                }
+                 cv.put(MediaStore.Downloads.RELATIVE_PATH,
+                         android.os.Environment.DIRECTORY_DOWNLOADS
+                                 + "/Aegis");
+-                Uri uri =
+-                        app.getContentResolver().insert(
+-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+-                                cv);
+-                if (uri != null) return uri;
+-                cv.remove(MediaStore.Downloads.RELATIVE_PATH);
+-                return app.getContentResolver().insert(
+-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
++                try {
++                    return app.getContentResolver().insert(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            cv);
++                } catch (Throwable subErr) {
++                    Log.i(TAG, "subfolder insert rejected: " + subErr);
++                }
+             }
+         } catch (Throwable t) {
+             Log.e(TAG, "downloads insert failed", t);
+@@ -528,12 +568,9 @@ public final class AegisCrashTrap {
+             Context app, String name, byte[] blob) {
+         FileOutputStream fos = null;
+         try {
+-            File dir = new File(
+-                    android.os.Environment
+-                            .getExternalStoragePublicDirectory(
+-                                    android.os.Environment
+-                                            .DIRECTORY_DOWNLOADS),
+-                    "Aegis");
++            File dir = android.os.Environment
++                    .getExternalStoragePublicDirectory(
++                            android.os.Environment.DIRECTORY_DOWNLOADS);
+             if (!dir.exists()) dir.mkdirs();
+             fos = new FileOutputStream(new File(dir, name));
+             fos.write(blob);
+@@ -712,13 +749,39 @@ public final class AegisCrashTrap {
+                     + " visible immediately after a hard native death,"
+                     + " no restart needed (pkg " + app.getPackageName()
+                     + " " + version + ")\n" + text;
++            // AEGIS (patch 295): DIRECT file at the Download ROOT is
++            // step one now - on R+ a plain File write into public
++            // Downloads needs no permission and shows up in every
++            // file manager the moment it lands (FUSE registers the
++            // row in MediaStore immediately). The MediaStore ladder
++            // below stays as the fallback.
++            try {
++                File dir = android.os.Environment
++                        .getExternalStoragePublicDirectory(
++                                android.os.Environment
++                                        .DIRECTORY_DOWNLOADS);
++                FileOutputStream fos = new FileOutputStream(
++                        new File(dir, "aegis-live-trail.txt"));
++                fos.write(blob.getBytes("UTF-8"));
++                fos.flush();
++                fos.close();
++                sLiveTrailStatus = "ok (direct file) - " + blob.length()
++                        + " bytes";
++                toastTrailOnce(app, true);
++                return;
++            } catch (Throwable directErr) {
++                sLiveTrailStatus = "direct file failed: " + directErr;
++            }
+             if (sLiveTrailUri == null) {
+                 sLiveTrailUri = findLiveRow(app);
+             }
+             if (sLiveTrailUri == null) {
+                 sLiveTrailUri = insertLiveRow(app);
+             }
+-            if (sLiveTrailUri == null) return;
++            if (sLiveTrailUri == null) {
++                toastTrailOnce(app, false);
++                return;
++            }
+             java.io.OutputStream os = null;
+             try {
+                 os = app.getContentResolver().openOutputStream(
+@@ -727,8 +790,9 @@ public final class AegisCrashTrap {
+                 os.flush();
+                 // AEGIS (patch 294): record success - the in-app
+                 // diagnostics then proves the mirror works.
+-                sLiveTrailStatus = "ok - " + blob.length()
+-                        + " bytes written";
++                sLiveTrailStatus = "ok (MediaStore row) - "
++                        + blob.length() + " bytes written";
++                toastTrailOnce(app, true);
+             } finally {
+                 if (os != null) {
+                     try {
+@@ -743,6 +807,7 @@ public final class AegisCrashTrap {
+             // Downloads" gets answered on-device, no guessing.
+             sLiveTrailStatus = "write failed: " + t;
+             Log.e(TAG, "live trail mirror failed", t);
++            toastTrailOnce(app, false);
+         }
+     }
+ 
+@@ -835,14 +900,59 @@ public final class AegisCrashTrap {
+      *  explained on-device instead of staying silent. */
+     private static String sLiveTrailStatus = "no mirror attempted yet";
+ 
++    /** AEGIS (patch 295): one status toast per session - the trail
++     *  state must be visible without digging through file managers
++     *  (the r260 device report: "still no crash file"). */
++    private static boolean sTrailToastShown;
++
++    /** AEGIS (patch 295): announces the live-trail outcome once per
++     *  session, posted to the main looper; never throws. */
++    private static void toastTrailOnce(Context app, boolean ok) {
++        if (sTrailToastShown) return;
++        sTrailToastShown = true;
++        try {
++            String msg = ok
++                    ? "AEGIS log ok: Downloads/aegis-live-trail.txt"
++                    : "AEGIS log failed - see Settings > Passwords &"
++                            + " passkeys > Diagnostics";
++            new android.os.Handler(android.os.Looper.getMainLooper())
++                    .post(() -> {
++                        try {
++                            android.widget.Toast.makeText(app, msg,
++                                    android.widget.Toast.LENGTH_LONG)
++                                    .show();
++                        } catch (Throwable ignored) {
++                        }
++                    });
++        } catch (Throwable ignored) {
++        }
++    }
++
+     /** AEGIS (patch 294): one-line state of the public live trail -
+      *  does the MediaStore row exist, how big is it, and what did the
+      *  last mirror attempt do. Never throws. */
+     private static String liveTrailStatus(Context app) {
+         StringBuilder sb = new StringBuilder();
++        // AEGIS (patch 295): the direct Download-ROOT file is the
++        // primary trail now - report it first, then the MediaStore
++        // row.
++        try {
++            File direct = new File(
++                    android.os.Environment
++                            .getExternalStoragePublicDirectory(
++                                    android.os.Environment
++                                            .DIRECTORY_DOWNLOADS),
++                    "aegis-live-trail.txt");
++            sb.append(direct.exists()
++                    ? "direct file present (" + direct.length() + " B)"
++                    : "direct file MISSING");
++        } catch (Throwable directErr) {
++            sb.append("direct file check threw: ").append(directErr);
++        }
++        sb.append("; MediaStore row: ");
+         Uri row = findLiveRow(app);
+         if (row == null) {
+-            sb.append("row MISSING");
++            sb.append("MISSING");
+         } else {
+             long bytes = -1;
+             try {
+@@ -977,6 +1087,22 @@ public final class AegisCrashTrap {
+     /** Binary variant of writeToDownloads (octet-stream). */
+     private static void writeToDownloadsBinary(
+             Context app, byte[] blob, String name) {
++        // AEGIS (patch 295): direct Download-ROOT file first - the
++        // same ladder the text writer uses, so a harvested minidump
++        // can never hide in the subfolder again.
++        try {
++            File dir = android.os.Environment
++                    .getExternalStoragePublicDirectory(
++                            android.os.Environment.DIRECTORY_DOWNLOADS);
++            FileOutputStream fos = new FileOutputStream(
++                    new File(dir, name));
++            fos.write(blob);
++            fos.flush();
++            fos.close();
++            return;
++        } catch (Throwable directErr) {
++            Log.e(TAG, "direct binary write failed", directErr);
++        }
+         OutputStream os = null;
+         try {
+             Uri uri = insertDownload(app, name,
