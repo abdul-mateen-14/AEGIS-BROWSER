@@ -1,0 +1,166 @@
+# 294 - live-trail hardening + on-device trail status (2026-12-30)
+# Device r259 report: still crashing, still no file in the file
+# manager. 290 mirror had two holes: (a) on Q+ devices where a
+# bare MediaStore insert is rejected, the only retry landed in
+# the Download/Aegis SUBFOLDER several file managers never
+# surface - the trail silently became invisible forever;
+# (b) failures were only logcat lines, invisible to the user.
+# 294: insert ladder is bare -> explicit Download/ ROOT ->
+# Download/Aegis subfolder, and every outcome is recorded in
+# sLiveTrailStatus, which the passwords page existing
+# Diagnostics dialog now prints (LIVE trail line) - the answer
+# to WHY IS THERE NO LOG FILE is on-device from now on.
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -350,6 +350,15 @@
+         }
+         sb.append("Native minidumps pending harvest: ")
+                 .append(dumps).append('\n');
++        // AEGIS (patch 294): the live trail IS the crash evidence the
++        // user looks for in the file manager - its status belongs in
++        // this summary, on-device, so "no file in Downloads" has an
++        // answer even when the file manager hides the row.
++        try {
++            sb.append("LIVE trail (aegis-live-trail.txt in Downloads): ")
++                    .append(liveTrailStatus(app)).append('\n');
++        } catch (Throwable ignored) {
++        }
+         // AEGIS (patch 283): the breadcrumb trail IS the passkey
+         // evidence chain (278/282/283) - Share must carry it, or the
+         // device report shows counts without the dying step.
+@@ -716,6 +725,10 @@
+                         sLiveTrailUri, "wt");
+                 os.write(blob.getBytes("UTF-8"));
+                 os.flush();
++                // AEGIS (patch 294): record success - the in-app
++                // diagnostics then proves the mirror works.
++                sLiveTrailStatus = "ok - " + blob.length()
++                        + " bytes written";
+             } finally {
+                 if (os != null) {
+                     try {
+@@ -725,6 +738,10 @@
+                 }
+             }
+         } catch (Throwable t) {
++            // AEGIS (patch 294): every mirror failure is recorded for
++            // the diagnostics dialog - "why is there no file in
++            // Downloads" gets answered on-device, no guessing.
++            sLiveTrailStatus = "write failed: " + t;
+             Log.e(TAG, "live trail mirror failed", t);
+         }
+     }
+@@ -756,33 +773,99 @@
+         return null;
+     }
+ 
+-    /** AEGIS (patch 290): bare insert first - no RELATIVE_PATH, lands
+-     *  in the Downloads ROOT exactly where the pre-263 files showed
+-     *  up on this device; subfolder retry as the fallback. */
++    /** AEGIS (patch 290, hardened by 294): bare insert first - no
++     *  RELATIVE_PATH; on Q+ devices that reject it, the EXPLICIT
++     *  Downloads ROOT (Download/) is next; the Download/Aegis
++     *  subfolder is the LAST fallback (r259 device report: "no files
++     *  in file manager" - several file managers do not surface
++     *  subfolders). Every failure is recorded, never thrown. */
+     private static Uri insertLiveRow(Context app) {
+         try {
+             ContentValues cv = new ContentValues();
+             cv.put(MediaStore.Downloads.DISPLAY_NAME,
+                     "aegis-live-trail.txt");
+             cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+-            Uri uri = app.getContentResolver().insert(
+-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+-            if (uri == null && Build.VERSION.SDK_INT
+-                    >= Build.VERSION_CODES.Q) {
+-                cv.put(MediaStore.Downloads.RELATIVE_PATH,
+-                        android.os.Environment.DIRECTORY_DOWNLOADS
+-                                + "/Aegis");
+-                uri = app.getContentResolver().insert(
++            try {
++                Uri bare = app.getContentResolver().insert(
+                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+-            }
+-            return uri;
+-        } catch (Throwable t) {
++                if (bare != null) return bare;
++                sLiveTrailStatus = "bare insert returned null";
++            } catch (Throwable bareErr) {
++                sLiveTrailStatus = "bare insert threw: " + bareErr;
++            }
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                try {
++                    cv.put(MediaStore.Downloads.RELATIVE_PATH,
++                            android.os.Environment.DIRECTORY_DOWNLOADS
++                                    + "/");
++                    Uri root = app.getContentResolver().insert(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            cv);
++                    if (root != null) return root;
++                    sLiveTrailStatus = "root insert returned null";
++                } catch (Throwable rootErr) {
++                    sLiveTrailStatus = "root insert threw: " + rootErr;
++                }
++                try {
++                    cv.put(MediaStore.Downloads.RELATIVE_PATH,
++                            android.os.Environment.DIRECTORY_DOWNLOADS
++                                    + "/Aegis");
++                    Uri sub = app.getContentResolver().insert(
++                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
++                            cv);
++                    if (sub != null) return sub;
++                    sLiveTrailStatus = "subfolder insert returned null";
++                } catch (Throwable subErr) {
++                    sLiveTrailStatus = "subfolder insert threw: "
++                            + subErr;
++                }
++            }
++            return null;
++        } catch (Throwable t) {
++            sLiveTrailStatus = "insert failed: " + t;
+             Log.e(TAG, "live trail insert failed", t);
+             return null;
+         }
+     }
+ 
+     private static Uri sLiveTrailUri;
++
++    /** AEGIS (patch 294): the last live-trail mirror outcome. The
++     *  diagnostics dialog surfaces it, so a missing Downloads file is
++     *  explained on-device instead of staying silent. */
++    private static String sLiveTrailStatus = "no mirror attempted yet";
++
++    /** AEGIS (patch 294): one-line state of the public live trail -
++     *  does the MediaStore row exist, how big is it, and what did the
++     *  last mirror attempt do. Never throws. */
++    private static String liveTrailStatus(Context app) {
++        StringBuilder sb = new StringBuilder();
++        Uri row = findLiveRow(app);
++        if (row == null) {
++            sb.append("row MISSING");
++        } else {
++            long bytes = -1;
++            try {
++                android.database.Cursor c = app.getContentResolver()
++                        .query(row, new String[] {
++                                        MediaStore.MediaColumns.SIZE},
++                                null, null, null);
++                if (c != null) {
++                    try {
++                        if (c.moveToFirst()) bytes = c.getLong(0);
++                    } finally {
++                        c.close();
++                    }
++                }
++            } catch (Throwable ignored) {
++            }
++            sb.append("row present (")
++                    .append(bytes >= 0 ? bytes + " B" : "size unknown")
++                    .append(')');
++        }
++        sb.append("; last mirror: ").append(sLiveTrailStatus);
++        return sb.toString();
++    }
+ 
+     // -------- patch 251: native-dump harvest --------
+ 

@@ -5,7 +5,7 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-30 UTC (r258 失败诊断 + 291 修复 + APK #259)** — by main
+> Last updated: **2026-12-30 (2) UTC (r259 全绿实锤 + 293/294 发航 APK #260)** — by main
 > session (#258 died at patch-apply: 291 grd hunk context carried upstream URL lines
 > that 072 had already rewritten; fixed + chain-verified; 290/292 anchors proven
 > against real build tree via git-apply replay).
@@ -59,6 +59,14 @@ Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints st
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
 ## 4. Lane status — LATEST LEDGER 2026-12-30 (read this first; older rows below are stale)
+
+**UPDATE 2026-12-30 (2) — r259 结论 + 设备二报 + 293/294（APK #260）：**
+- **r259 全绿实锤**：job log 逐行见 Applying 290/291/292 全部成功；APK dex 内验到 aegis-live-trail.txt 字符串、弹窗字符串（No saved passwords yet / Password store is still starting / pw dialog threw）、aegis_pw_manage key；resources.arsc 内验到 Manage passwords、 Aegis Terms of Service、Aegis Privacy Policy。**APK 里什么都在。**
+- **设备截图判定：用户还在 r257 上测**（截图无 Manage passwords 行、密码行全展开） → "still crashing + no files" 全部与 r257 一致（无 290）。先装 r259/r260 再报。
+- **但 r259 也有真缺口，293 关闭**：289 的 XML 折叠管不住运行时添加的行 （initialExpandedChildrenCount 只在 inflate 时生效），旧列表照旧全展开；292 弹窗行是死文本。 293 = reloadList 后每个密码行 + 空占位行 setVisible(false)，Manage 行带实时数量； 弹窗行可点，进入旧行同款编辑器（edit / delete / reveal / copy）——设备要求的 "new list work like them ... edit and delete options"。
+- **294 关闠 "no log file" 静默失败路径**：290 的裸 insert 在部分 Q+ 设备被拒后， 唯一重试落在 Download/Aegis 子文件夹（文件管理器不显示）——trail 静默变隐形。 294 = 插入阶梯 bare → 显式 Download/ 根 → 子文件夹，每一步结果记进 sLiveTrailStatus， 密码页既有 Diagnostics 对话框新增 LIVE trail 行（行是否存在/大小/最后一次 mirror 结果） —— "为什么没日志文件" 从此在设备上自答。
+- 验证：两条链全回放（java 130→292→293；trap 111→290→294）+ 逐 section git apply --check 全绿。
+
 
 **UPDATE 2026-12-30 — r258 "apk failed" 诊断闭环 + 291 修复（APK #259）：**
 - 失败点实锤（job log 162503788108）：patch 001-290 全部 apply 通过，#258 死在
