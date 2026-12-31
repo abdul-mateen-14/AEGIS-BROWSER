@@ -1,0 +1,181 @@
+301 - Aw Snap attribution + honest watchdog (2026-12-31)
+#
+# 1. Aw Snap attribution: TabObserver.onCrash (verified against
+#    the 156.0.8078.79 tag: chrome/browser/tab TabObserver default
+#    method 'Called when the ContentView of a Tab crashes') wired
+#    in the dock's always-armed observer; counts and names the
+#    dead renderer's URL; diagnostics gains 'Aw Snap (renderer
+#    crash) events: N'. The r263/r264 Aw Snap class now
+#    self-reports instead of leaving the fleet blind.
+# 2. Child-process arms: install() fires in EVERY process
+#    (attachBaseContext), and the breadcrumb trail is a SHARED
+#    file. A child arm (GPU privileged_process0) that reads it at
+#    startup sees the main process's fresh trail and published
+#    THREE false 'hard native death' reports on the r264 device
+#    (privileged_process0 18:09:15 + org.aegis.browser 18:12:03,
+#    both seconds after the main process merely restarted).
+#    Children now get the Java uncaught handler only.
+# 3. Lifecycle hook: sLifecycleHooked was set even when the
+#    registration threw (early attachBaseContext arm) - the r264
+#    trail never contained a single 'ui: paused' line, so every
+#    normal background read as a hard death. The flag now marks
+#    success only; failed attempts retry on the next arm.
+# 4. Clean-end rule: the 219 hook's 'onStop: foreground-lost'
+#    counts as a clean background marker next to 'ui: paused'.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+index a6b18e7..f5673b7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -39,6 +39,11 @@ public final class AegisCrashTrap {
+     /** AEGIS (patch 298): lifecycle-callbacks double-registration
+      *  guard for the healing re-arm path. */
+     private static boolean sLifecycleHooked;
++    /** AEGIS (patch 301): Aw Snap counter - incremented by the dock's
++     *  TabObserver.onCrash and surfaced in the diagnostics summary. */
++    private static int sRendererGone;
++    private static final java.util.HashSet<String> sRendererGoneSpecs =
++            new java.util.HashSet<>();
+     /** AEGIS (patch 296): which call site armed the trap. The r261
+      *  device screenshot (mirror "no mirror attempted yet", empty
+      *  trail, all counters 0) proved install() never ran on that
+@@ -82,6 +87,35 @@ public final class AegisCrashTrap {
+         final Context app = sApp;
+         Log.i(TAG, "armed via " + site + " appCtx="
+                 + (app != null));
++        // AEGIS (patch 301): child processes (GPU =
++        // privileged_process0, renderers = sandboxed_process0) run
++        // install() too - the Application.attachBaseContext arm fires
++        // in every process. The breadcrumb trail is a SHARED file; a
++        // child arm that reads it at startup sees the main process's
++        // fresh trail (which cannot end 'ui: paused' yet) and
++        // published THREE false "hard native death" reports on the
++        // r264 device (privileged_process0 18:09:15 + org.aegis.browser
++        // 18:12:03, both seconds after the main process had merely
++        // restarted). Children now get the Java uncaught handler only
++        // and never touch the evidence files.
++        if (app != null
++                && !processName().equals(app.getPackageName())) {
++            try {
++                Thread.UncaughtExceptionHandler previousHandler =
++                        Thread.getDefaultUncaughtExceptionHandler();
++                Thread.setDefaultUncaughtExceptionHandler(
++                        (thread, throwable) -> {
++                            report(app, thread, throwable);
++                            if (previousHandler != null) {
++                                previousHandler.uncaughtException(
++                                        thread, throwable);
++                            }
++                        });
++            } catch (Throwable childErr) {
++                Log.e(TAG, "child arm failed", childErr);
++            }
++            return;
++        }
+         // AEGIS (patch 259): hand over the previous run's trail. An
+         // unclean end (native death, ANR kill, LMK) publishes it to
+         // Downloads as aegis-steps-<millis>.txt; a clean background
+@@ -100,8 +134,17 @@ public final class AegisCrashTrap {
+                 // used the passkey experiment (any "webauthn:"
+                 // breadcrumb), even if it ended paused; sessions that
+                 // never armed it still publish nothing.
++                // AEGIS (patch 301): the 219 hook's "onStop:
++                // foreground-lost" is an equally clean background
++                // marker (the trap's own 'ui: paused' line can still
++                // be missing on sessions armed before the lifecycle
++                // hook succeeded) - a trail ending in either means a
++                // backgrounded app, not a hard death.
++                boolean cleanEnd = previous.endsWith("ui: paused\n")
++                        || previous.endsWith(
++                                "onStop: foreground-lost\n");
+                 if (!previous.isEmpty()
+-                        && (!previous.endsWith("ui: paused\n")
++                        && (!cleanEnd
+                                 || previous.contains("webauthn:"))) {
+                     long handoverStamp = System.currentTimeMillis();
+                     writeToDownloads(app, previous,
+@@ -158,10 +201,17 @@ public final class AegisCrashTrap {
+                 @Override public void onActivityDestroyed(
+                         android.app.Activity a) {}
+             });
++            // AEGIS (patch 301): mark hooked ONLY after a successful
++            // registration. The r264 device trail never contained a
++            // single 'ui: paused' line: the first attempt (the early
++            // attachBaseContext arm, before the Application was fully
++            // built) evidently threw and the unconditional flag made
++            // the failure permanent - every normal background then
++            // published a "hard death" verdict.
++            sLifecycleHooked = true;
+         } catch (Throwable lcError) {
+             Log.e(TAG, "lifecycle breadcrumbs failed", lcError);
+         }
+-        sLifecycleHooked = true;
+         }
+         final Thread.UncaughtExceptionHandler previous =
+                 Thread.getDefaultUncaughtExceptionHandler();
+@@ -397,6 +447,11 @@ public final class AegisCrashTrap {
+         int crashes = crashCount(app);
+         sb.append("Trapped java crashes this install: ")
+                 .append(crashes).append('\n');
++        // AEGIS (patch 301): the dock's onCrash hook counts renderer
++        // deaths - the "Aw Snap" class the fleet reported on
++        // r263/r264 without any attribution.
++        sb.append("Aw Snap (renderer crash) events: ")
++                .append(sRendererGone).append('\n');
+         File last = new File(app.getFilesDir(), "aegis-last-crash.txt");
+         if (last.exists()) {
+             sb.append("Last crash: ")
+@@ -588,6 +643,23 @@ public final class AegisCrashTrap {
+         }
+     }
+ 
++    /** AEGIS (patch 301): renderer-death bookkeeping from the dock's
++     *  TabObserver.onCrash - one breadcrumb per page spec and a
++     *  counter for the diagnostics summary. Never throws. */
++    public static void noteRendererGone(String spec) {
++        try {
++            if (sRendererGoneSpecs.add(spec)
++                    && sRendererGoneSpecs.size() > 16) {
++                sRendererGoneSpecs.clear();
++                sRendererGoneSpecs.add(spec);
++            }
++            sRendererGone++;
++            breadcrumb("aw-snap: renderer gone url=" + spec);
++        } catch (Throwable t) {
++            Log.e(TAG, "noteRendererGone failed", t);
++        }
++    }
++
+     private static String processName() {
+         try {
+             String name = Application.getProcessName();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+index bf591a5..26eff0b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/dock/AegisDockView.java
+@@ -146,6 +146,26 @@ public class AegisDockView extends FrameLayout {
+      *  for fast same-document navigations and tab switches. */
+     private final TabObserver mTabObserver =
+             new TabObserver() {
++                @Override
++                public void onCrash(Tab tab) {
++                    // AEGIS (patch 301): Aw Snap attribution - the
++                    // tab's renderer died natively and Chromium shows
++                    // the "Aw, Snap!" error page. Record which page
++                    // died and count it: the next diagnostics names
++                    // the crash class instead of leaving the fleet
++                    // blind (the r263/r264 Aw Snap reports).
++                    try {
++                        String spec = (tab != null
++                                        && tab.getUrl() != null)
++                                ? tab.getUrl().getSpec() : "(no url)";
++                        org.chromium.chrome.browser.aegis.AegisCrashTrap
++                                .noteRendererGone(spec);
++                    } catch (Throwable t) {
++                        org.chromium.chrome.browser.aegis.AegisCrashTrap
++                                .breadcrumb("onCrash threw: " + t);
++                    }
++                }
++
+                 @Override
+                 public void onShown(Tab tab, int type) {
+                     try {
