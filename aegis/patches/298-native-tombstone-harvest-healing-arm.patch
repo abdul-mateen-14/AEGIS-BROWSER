@@ -1,0 +1,269 @@
+# 298 - native tombstone harvest + healing re-arm + build identity +
+# MediaStore row registration (2026-12-31)
+#
+# From the r262 device diagnostics (user paste + uploaded
+# aegis-live-trail.txt):
+# 1. "armed by: unknown" + "Breadcrumb trail: empty" + trail file
+#    header-only (148 B) while the dialog's own writes succeeded =
+#    install() ran (reflection site "unknown") but its sApp context is
+#    unusable, silently disabling EVERY sApp writer (breadcrumbs,
+#    capture files, persistEvidence). install() now resolves the app
+#    context defensively (fallback to the given context), a later site
+#    (provider/settings/dialog) repairs a broken arm, lifecycle
+#    callbacks are double-registration-guarded, and the arm writes a
+#    logcat line naming the site + context state.
+# 2. Native evidence: crashpad minidumps never surfaced ("pending
+#    harvest: 0" across r260-r262) - the channel that ALWAYS exists is
+#    debuggerd's tombstone in the log ring (the r259 tombstone reached
+#    us exactly that way). harvestTombstoneLog() scans `logcat -d` for
+#    THIS package's last tombstone block, publishes it as
+#    aegis-native-crash.txt (direct Downloads-root write + private
+#    mirror), counts the ring's tombstones in diagnostics, and runs on
+#    both harvester passes AND on every diagnostics open.
+# 3. "MediaStore row: MISSING": the direct file write succeeded but
+#    MediaStore-based file managers hid the file. Direct writes now
+#    register via MediaScannerConnection.scanFile so the row exists
+#    everywhere.
+# 4. Diagnostics gains a "Build:" identity line (pkg + versionName +
+#    apk lastUpdateTime) so every pasted report names its APK.
+# Validation: git apply --check on the exact post-296 file state
+# (settings-inventory artifact of run 52793244469), brace/paren balance
+# unchanged vs pre-edit.
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+index af450d3..095917e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -36,6 +36,9 @@ import java.util.Locale;
+ public final class AegisCrashTrap {
+     private static final String TAG = "AegisCrashTrap";
+     private static boolean sInstalled;
++    /** AEGIS (patch 298): lifecycle-callbacks double-registration
++     *  guard for the healing re-arm path. */
++    private static boolean sLifecycleHooked;
+     /** AEGIS (patch 296): which call site armed the trap. The r261
+      *  device screenshot (mirror "no mirror attempted yet", empty
+      *  trail, all counters 0) proved install() never ran on that
+@@ -59,13 +62,26 @@ public final class AegisCrashTrap {
+      *  patch-296 ContentProvider, the settings page, or the diagnostics
+      *  dialog itself. Redundant sites make one silent failure survivable. */
+     public static void install(Context context, String site) {
+-        if (sInstalled) {
++        // AEGIS (patch 298): healing re-arm. The r262 device report
++        // ("armed by: unknown" + trail header-only + "Breadcrumb trail:
++        // empty") is the signature of an arm whose context resolved
++        // badly: sApp == null silently disables EVERY sApp writer
++        // (breadcrumbs, capture files, persistEvidence) while the arm
++        // state still prints. If a later, better site (provider,
++        // settings, dialog) fires, let it repair sApp instead of
++        // early-returning.
++        if (sInstalled && sApp != null) {
+             return;
+         }
+         sInstalled = true;
+         sArmSite = "armed by: " + site;
+         sApp = context.getApplicationContext();
+-        final Context app = context.getApplicationContext();
++        if (sApp == null) {
++            sApp = context;
++        }
++        final Context app = sApp;
++        Log.i(TAG, "armed via " + site + " appCtx="
++                + (app != null));
+         // AEGIS (patch 259): hand over the previous run's trail. An
+         // unclean end (native death, ANR kill, LMK) publishes it to
+         // Downloads as aegis-steps-<millis>.txt; a clean background
+@@ -106,6 +122,9 @@ public final class AegisCrashTrap {
+         // AEGIS (patch 259): lifecycle breadcrumbs - a paused activity
+         // marks a clean background; its absence as the last entry marks
+         // a hard in-use death, which is exactly the #237 case.
++        // AEGIS (patch 298): guarded - a healing re-arm must not
++        // register the callbacks twice (duplicate "ui:" lines).
++        if (!sLifecycleHooked) {
+         try {
+             android.app.Application application =
+                     (android.app.Application) app;
+@@ -142,6 +161,8 @@ public final class AegisCrashTrap {
+         } catch (Throwable lcError) {
+             Log.e(TAG, "lifecycle breadcrumbs failed", lcError);
+         }
++        sLifecycleHooked = true;
++        }
+         final Thread.UncaughtExceptionHandler previous =
+                 Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler(
+@@ -169,8 +190,15 @@ public final class AegisCrashTrap {
+                     // after the 15 s delay - the user opens the file
+                     // manager within seconds of a restart.
+                     harvestNativeDumps(app);
++                    // AEGIS (patch 298): the native-evidence channel
++                    // that always exists - debuggerd's tombstone dump
++                    // in the log ring (crashpad minidumps have never
++                    // shown up on the fleet: "pending harvest: 0"
++                    // across r260-r262).
++                    harvestTombstoneLog(app);
+                     Thread.sleep(15000);
+                     harvestNativeDumps(app);
++                    harvestTombstoneLog(app);
+                 } catch (Throwable t) {
+                     Log.e(TAG, "harvest failed", t);
+                 }
+@@ -352,6 +380,19 @@ public final class AegisCrashTrap {
+                     + " armed just now by this dialog)");
+         }
+         sb.append('\n');
++        // AEGIS (patch 298): build identity FIRST - every report must
++        // answer "which APK produced this" without any inference.
++        try {
++            android.content.pm.PackageInfo pi = app.getPackageManager()
++                    .getPackageInfo(app.getPackageName(), 0);
++            sb.append("Build: ").append(pi.packageName).append(' ')
++                    .append(pi.versionName).append(", apk updated ")
++                    .append(new java.util.Date(pi.lastUpdateTime))
++                    .append('\n');
++        } catch (Throwable idErr) {
++            sb.append("Build: (unavailable: ").append(idErr)
++                    .append(")\n");
++        }
+         sb.append("Process: ").append(processName()).append('\n');
+         int crashes = crashCount(app);
+         sb.append("Trapped java crashes this install: ")
+@@ -391,6 +432,17 @@ public final class AegisCrashTrap {
+         }
+         sb.append("Native minidumps pending harvest: ")
+                 .append(dumps).append('\n');
++        // AEGIS (patch 298): native deaths ALWAYS leave the debuggerd
++        // tombstone in the log ring - harvest it right now (the user
++        // is watching the dialog) and report what the ring holds.
++        try {
++            harvestTombstoneLog(app);
++        } catch (Throwable ignored) {
++        }
++        sb.append("Native tombstones in log ring: ")
++                .append(sTombstonesInRing)
++                .append(" (harvested to aegis-native-crash.txt"
++                        + " in Downloads)\n");
+         // AEGIS (patch 294): the live trail IS the crash evidence the
+         // user looks for in the file manager - its status belongs in
+         // this summary, on-device, so "no file in Downloads" has an
+@@ -834,6 +886,20 @@ public final class AegisCrashTrap {
+                 fos.close();
+                 sLiveTrailStatus = "ok (direct file) - " + blob.length()
+                         + " bytes";
++                // AEGIS (patch 298): register the direct write with
++                // MediaStore - the r262 device reported "MediaStore
++                // row: MISSING", and file managers that list
++                // MediaStore rows hid the file even though the direct
++                // write succeeded. scanFile indexes it in place.
++                try {
++                    android.media.MediaScannerConnection.scanFile(app,
++                            new String[] {new File(dir,
++                                    "aegis-live-trail.txt")
++                                    .getAbsolutePath()},
++                            new String[] {"text/plain"}, null);
++                } catch (Throwable scanErr) {
++                    Log.i(TAG, "trail mediascan failed", scanErr);
++                }
+                 toastTrailOnce(app, true);
+                 return;
+             } catch (Throwable directErr) {
+@@ -1085,6 +1151,98 @@ public final class AegisCrashTrap {
+ 
+     // -------- patch 251: native-dump harvest --------
+ 
++    // -------- patch 298: tombstone-log harvest --------
++
++    /** AEGIS (patch 298): the native-death evidence channel that
++     *  ALWAYS exists. Crashpad minidumps have never surfaced on the
++     *  fleet devices ("Native minidumps pending harvest: 0" across
++     *  r260-r262) and the Java trap cannot see a SIGSEGV - but
++     *  debuggerd ALWAYS logs the tombstone block to the log ring, and
++     *  this app may read its own lines (the r259 tombstone - libchrome
++     *  BuildId db19ada909ca54fcf202af6a4dd74366f58b78e2, frames
++     *  hq.run -> WebContentsImpl.X0 - reached us exactly this way via
++     *  the diagnostics logcat tail). This method scans the ring for
++     *  the LAST tombstone block of THIS package and publishes it as
++     *  aegis-native-crash.txt: direct file at the Download ROOT (same
++     *  writer as the live trail) plus an app-private mirror. Idempotent
++     *  via a marker holding the block's first-line stamp. Never
++     *  throws. */
++    private static volatile String sLastTombstoneSig = "";
++
++    /** Count of THIS package's tombstone blocks visible in the ring
++     *  (for the diagnostics summary). */
++    private static volatile int sTombstonesInRing;
++
++    private static void harvestTombstoneLog(Context app) {
++        try {
++            Process p = Runtime.getRuntime().exec(
++                    new String[] {"logcat", "-d", "-v", "brief"});
++            java.io.BufferedReader br = new java.io.BufferedReader(
++                    new java.io.InputStreamReader(p.getInputStream(),
++                            "UTF-8"));
++            java.util.List<String> lines = new java.util.ArrayList<>();
++            String ln;
++            while ((ln = br.readLine()) != null) {
++                lines.add(ln);
++            }
++            br.close();
++            p.destroy();
++            // Tag all of our own tombstone blocks: the crash_dump
++            // header (pid/name line) and every '>>> pkg <<<' marker.
++            java.util.List<Integer> marks = new java.util.ArrayList<>();
++            int count = 0;
++            for (int i = 0; i < lines.size(); i++) {
++                String s = lines.get(i);
++                boolean ours = (s.contains("F DEBUG")
++                        || s.contains("F libc"))
++                        && (s.contains("Cmdline: org.aegis.browser")
++                            || s.contains(">>> org.aegis.browser <<<")
++                            || (s.contains("name: g.aegis.browser")
++                                && s.contains("F DEBUG")));
++                if (s.contains("F DEBUG")
++                        && s.contains(">>> org.aegis.browser <<<")) {
++                    count++;
++                }
++                if (ours) marks.add(i);
++            }
++            sTombstonesInRing = count;
++            if (marks.isEmpty()) return;
++            // Expand the LAST block outward: contiguous DEBUG/libc-tagged
++            // lines around the last marker.
++            int center = marks.get(marks.size() - 1);
++            int start = center;
++            while (start > 0 && center - start < 40
++                    && (lines.get(start - 1).contains(" DEBUG ")
++                        || lines.get(start - 1).contains(" F libc ")
++                        || lines.get(start - 1).contains("Fatal signal"))) {
++                start--;
++            }
++            int end = center;
++            while (end < lines.size() - 1 && end - center < 110
++                    && (lines.get(end + 1).contains(" DEBUG ")
++                        || lines.get(end + 1).contains(" F libc "))) {
++                end++;
++            }
++            StringBuilder block = new StringBuilder();
++            for (int i = start; i <= end; i++) {
++                block.append(lines.get(i)).append('\n');
++            }
++            String sig = lines.get(start) + "|" + block.length();
++            if (sig.equals(sLastTombstoneSig)) return;
++            String header = "AEGIS NATIVE TOMBSTONE (from log ring,"
++                    + " harvested at " + new Date() + ")\n"
++                    + "signal/backtrace below - this is the evidence the"
++                    + " Java trap cannot produce\n\n";
++            String text = header + block;
++            sLastTombstoneSig = sig;
++            writePrivateNamed(app, text, "aegis-native-crash.txt");
++            writeToDownloads(app, text, "aegis-native-crash.txt");
++            Log.i(TAG, "tombstone harvested: " + block.length() + " B");
++        } catch (Throwable t) {
++            Log.e(TAG, "tombstone harvest failed", t);
++        }
++    }
++
+     /** Publishes crashpad minidumps (SIGSEGV/SIGABRT evidence the Java
+      *  trap cannot see) to MediaStore Downloads. Idempotent via the
+      *  aegis-harvested marker file; capped at 10 new files per run so

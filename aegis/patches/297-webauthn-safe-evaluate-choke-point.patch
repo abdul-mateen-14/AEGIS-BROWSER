@@ -1,0 +1,115 @@
+# 297 - passkey injection race fix: one choke point for every page-JS
+# evaluation (2026-12-31)
+#
+# ROOT CAUSE OF THE FLEET CRASHES, PROVEN FROM THE r259 DEVICE TOMBSTONE:
+# the user's diagnostics logcat tail (r262 build) carried a debuggerd
+# tombstone - libchrome.so BuildId db19ada909ca54fcf202af6a4dd74366f58b78e2
+# (byte-identical to the r262 APK lib), pid==tid==3892 (main thread),
+# frames hq.run+76 -> WebContentsImpl.X0+26 -> JNI SIGSEGV. r261/r262
+# R8 mapping: hq = AegisWebAuthnBridge$14 (r259 tree) and X0 =
+# evaluateJavaScript(String,JavaScriptCallback). So the crash site is
+# wc.evaluateJavaScript(POLYFILL_JS, null) inside the postDelayed
+# injection lambda (lambda$maybeInject$0) - firing on every page load of
+# the ecosystem portal (aegis-id.pages.dev) while armed, exactly the
+# "portal reload -> silent death" the crash video shows.
+# The existing isDestroyed()+isLoading() guards (patches 286/288) do not
+# cover the race: a portal reload tears the document down INSIDE the
+# same looper turn the guard ran in - the guard passes, the native peer
+# dies under the JNI call, no Java trap fires ("Trapped java crashes: 0"
+# + "App crashes but shows 0" both explained).
+# Fix: every evaluateJavaScript moves into safeEvaluate() - one extra
+# looper turn later, FULL guard set re-checked in that later turn
+# (activity finishing / wc null / wc.isDestroyed / tab.isLoading /
+# URL-spec stability), try/Throwable around the call. Injection and
+# drain tick both routed; finish() already has the 288 retry guard.
+# A dropped evaluation is invisible; a SIGSEGV kills the browser.
+# Validation: git apply --check on the exact post-296 file state
+# (settings-inventory artifact of run 52793244469), brace/paren balance
+# unchanged vs pre-edit.
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index 53990eb..a875017 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -380,6 +380,46 @@ public final class AegisWebAuthnBridge {
+         return false;
+     }
+ 
++    /** AEGIS (patch 297): the single choke point for every page-JS
++     *  evaluation. The r259 device tombstone (libchrome.so BuildId
++     *  db19ada909ca54fcf202af6a4dd74366f58b78e2, frames hq.run ->
++     *  WebContentsImpl.X0 = evaluateJavaScript -> JNI SIGSEGV on the
++     *  main thread) proves the isDestroyed()+isLoading() guards are
++     *  NOT enough: a portal reload tears the document down inside the
++     *  same looper turn the guard ran in, so the guard passes and the
++     *  native peer dies under the call. Every evaluation is therefore
++     *  moved one extra looper turn later and the FULL guard set is
++     *  re-checked in that later turn - the teardown window lives
++     *  inside one turn and cannot reach the JNI call any more. Anything
++     *  that cannot be proven alive is dropped; a dropped evaluation is
++     *  invisible, a SIGSEGV kills the browser. Never throws. */
++    private static void safeEvaluate(final Tab tab,
++            final String expectedSpec, final String js,
++            final JavaScriptCallback callback, final String what) {
++        Handler handler = sHandler;
++        if (handler == null) return;
++        handler.post(() -> {
++            try {
++                if (sActivity == null || sActivity.isFinishing()) return;
++                if (tab == null) return;
++                // Patch 247/221 lesson: Tab has no isDestroyed in 156;
++                // the WebContents guard below covers the dead-tab case.
++                WebContents wc = tab.getWebContents();
++                if (wc == null || wc.isDestroyed()) return;
++                if (tab.isLoading()) return;
++                if (expectedSpec != null) {
++                    GURL url = tab.getUrl();
++                    String now = url == null ? "" : url.getSpec();
++                    if (!now.equals(expectedSpec)) return;
++                }
++                wc.evaluateJavaScript(js, callback);
++            } catch (Throwable t) {
++                AegisCrashTrap.breadcrumb(
++                        "webauthn safeEvaluate(" + what + ") threw: " + t);
++            }
++        });
++    }
++
+     private static void maybeInject(@Nullable Tab tab) {
+         try {
+             // AEGIS (patch 247): Tab has no isDestroyed in 156
+@@ -419,7 +459,13 @@ public final class AegisWebAuthnBridge {
+                                         "webauthn: inject skip committing");
+                                 return;
+                             }
+-                            wc.evaluateJavaScript(POLYFILL_JS, null);
++                            // AEGIS (patch 297): the JNI call moves
++                            // one looper turn later through
++                            // safeEvaluate (full guard set re-checked
++                            // there) - the raw call here is the
++                            // r259 tombstone's crash site.
++                            safeEvaluate(t, spec, POLYFILL_JS,
++                                    null, "inject");
+                             startDrain(t, spec);
+                             toast("Passkey layer active on this page");
+                             AegisCrashTrap.breadcrumb(
+@@ -478,10 +524,16 @@ public final class AegisWebAuthnBridge {
+                                 "webauthn: drain skip committing");
+                         return;
+                     }
+-                    wc.evaluateJavaScript(DRAIN_JS,
++                    // AEGIS (patch 297): the tick's own guards ran in
++                    // THIS turn; the JNI call moves one looper turn
++                    // later through safeEvaluate, which re-checks the
++                    // full guard set in that turn - same hardening as
++                    // the injection path (the r259 tombstone class).
++                    safeEvaluate(tab, spec, DRAIN_JS,
+                             (JavaScriptCallback) result -> safeExec(
+                                     () -> handleDrained(
+-                                            tab, spec, result)));
++                                            tab, spec, result)),
++                            "drain");
+                     if (sHandler != null) sHandler.postDelayed(this,
+                             DRAIN_INTERVAL_MS);
+                 } catch (Throwable t) {

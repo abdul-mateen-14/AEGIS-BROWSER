@@ -5,10 +5,8 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-30 (3) UTC (r260 设备视频判定 + no-log-file 根因钉死 + 295 发航 APK #261 全绿)** — by cron
-> verdict pass（#260 verdict cron 592020）。上一位：(2) r259 全绿实锤 + 293/294 发航 #260。
-> 关键新事实：设备视频证实用户已在 r260 上（非旧判定的 r257）；证据管线两个结构性漏洞
->（263 子文件夹 + MediaStore insert 失效）已由 295 关闭：直接 File 写 Download ROOT。
+> Last updated: **2026-12-31 (1) UTC (r259 native tombstone → 真凶 = AegisWebAuthnBridge 注入竞态；297/298 发航 APK #263)** — user diagnostics
+> 解码 + R8 mapping 符号化钉死崩溃点。上一位：(3) r260 设备视频判定 + 295 发航 #261。
 
 ---
 
@@ -58,9 +56,41 @@ git -C download/aegis-repo log --oneline -5 && git -C download/aegis-repo status
 Verdict detail for one run: `python3 scripts/run_verdict.py <run_id>` (prints step-level
 bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fetch via API.
 
-## 4. Lane status — LATEST LEDGER 2026-12-30 (read this first; older rows below are stale)
+## 4. Lane status — LATEST LEDGER 2026-12-31 (read this first; older rows below are stale)
 
-**UPDATE 2026-12-31 — r261 设备截图判定：trap 从未 arm（storage 理论被推翻）+ 296（296-trap-arming-redundancy.patch，本地就绪，push 被 token 401 挡住）：**
+**UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
+- **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
+  (a) Diagnostics 措辞 + Memory/Logcat 行 = 设备确在 r262（296 已装）；trap 已 arm（"armed
+  by: unknown" = 反射位点 install(context) 默认 site）；LIVE trail 文件存在（148 B，用户
+  成功上传给我 = 295 直写生效）。
+  (b) logcat 尾 62 行内抓到 debuggerd tombstone：libchrome.so BuildId
+  **db19ada909ca54fcf202af6a4dd74366f58b78e2**（与 r262 APK lib 逐字节同 BuildId），
+  pid==tid==3892（主线程），帧 hq.run+76 → WebContentsImpl.X0+26 → JNI SIGSEGV。
+  (c) run#261/#262 R8 mapping（artifact）符号化：**hq = AegisWebAuthnBridge$14**（r259
+  树，lambda$maybeInject$0 注入 runnable，行 408-428+440）+ **X0 = evaluateJavaScript
+  (String,JavaScriptCallback)** ⇒ 崩溃点 = `wc.evaluateJavaScript(POLYFILL_JS, null)`
+  （注入 lambda 内裸调）——正是视频里 portal reload 静默死亡的现场；286/288 的
+  isDestroyed+isLoading 守卫挡不住“同一 looper turn 内 portal teardown”的竞态。
+  (d) 全部旧谜团闭环："crashes but shows 0" = native 死 Java trap 不可见；"no files"
+  = 证据链此前只在 Java 死亡时产出。
+- **297（297-webauthn-safe-evaluate-choke-point.patch）**：新增 safeEvaluate() 单一
+  咽喉点——evaluateJavaScript 全部延后一个 looper turn 并在该 turn 重查完整守卫集
+  （activity finishing / wc null+destroyed / tab.isLoading / URL spec 稳定性），注入与
+  drain tick 均改走它；丢弃一次 JS 求值是无形的，SIGSEGV 是致命的。
+- **298（298-native-tombstone-harvest-healing-arm.patch）**：(1) install() 上下文防御
+  解析 + healing re-arm（修 "armed by: unknown" 时 sApp 失效 → breadcrumbs/capture
+  全静默的洞）；(2) harvestTombstoneLog()：`logcat -d` 扫本包最后一个 tombstone block →
+  直写 Download ROOT **aegis-native-crash.txt** + 私有镜像（native 死亡终于有文件）；
+  harvester 线程与 Diagnostics 打开时均跑；(3) Diagnostics 首行 "Build: pkg version,
+  apk updated ..."；(4) 直写后 MediaScannerConnection.scanFile 补登记（修 "MediaStore
+  row: MISSING" = 文件管理器不显示的另一半原因）。
+- **验证**：两 patch 在 run#262 settings-inventory 的精确 post-296 文件态上 git apply
+  --check 全绿 + roundtrip 与编辑后文件逐字节一致 + 括号平衡不变。
+- **#263** = run @ 297/298 commit（dispatch 于 2026-12-31 UTC）。设备下一步：装 r263 →
+  复现 portal reload（若仍崩，Diagnostics 会显示 "Native tombstones in log ring: N" 并
+  产出 aegis-native-crash.txt）→ 期望：不再崩 + Passkey 层照常工作。
+
+**UPDATE 2026-12-31 (0) — r261 设备截图判定：trap 从未 arm（storage 理论被推翻）+ 296（本日后已 push 为 7545916，#262 全绿，设备已装）：**
 - **设备 Diagnostics 截图解码（决定性）**：LIVE trail 行为 "direct file MISSING; MediaStore
   row: MISSING; last mirror: no mirror attempted yet" —— (a) 前缀 "direct file" 是 295 独有
   格式 ⇒ 设备确在 r261（b6701c8，构建无问题）；(b) "no mirror attempted yet" 是
