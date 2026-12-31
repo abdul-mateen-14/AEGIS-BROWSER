@@ -2849,3 +2849,32 @@ Fix wave dispatched for the r66 findings (cosmetic layer; no data/search change)
      listener hit-tests + TabModel.moveTab in the tab's own model.
      Full 7-patch chain PASS; 25da812; APK #98 (44097984941) 13:57Z.
      WIN #50 still building (due ~15:22Z).
+1. **DONE 2026-12-31 10:3xZ (ROUND 24): crash root cause DISASSEMBLED from the
+     tombstone against the r263 APK's own libchrome.so; 299 defuses all three
+     fatal sites.** User installed r263 (dfdf976, run 52925678500) and posted
+     Diagnostics + 10 evidence files: crashes CONTINUED (14:48:36 death 1 s
+     after "webauthn: injected aegis-id.pages.dev", minidump 436728 B;
+     14:49:12 death 1 s after "adshield: inject", minidump 414080 B;
+     privileged_process0 death; "Native tombstones in log ring: 0" despite the
+     ring holding F DEBUG blocks; MediaStore row now present; build identity
+     line present). Evidence chain works (watchdog verdicts, steps trails,
+     .dmp manifests reach Downloads) but manifests carried no signal line.
+     Attribution (capstone disasm of PCs 0x4bd2f60/0x4dce270/0x4f0afe8 +
+     upstream 156.0.8078.79 source): Site A - WebContentsAndroid::
+     EvaluateJavaScript -> RenderFrameHostImpl::ExecuteJavaScript with TWO
+     release fatals: CHECK(CanExecuteJavaScript()) (g_allow_injecting_
+     javascript=false, fork never calls AllowInjectingJavaScript -> false for
+     every normal http(s) page) and AssertFrameWasCommitted() NOTREACHED
+     (fatal on kSpeculative/kPendingCommit = the portal-reload commit window);
+     Site B - ~WebContentsOfBrowserContext NOTREACHED ("BrowserContext
+     destroyed without closing all WebContents", crash key "shutdown
+     web_contents/creator" matches the disasm). 299: sanctioned
+     AllowInjectingJavaScript() + CHECK(rvh, NotFatalUntil::M158) degraded to
+     early return (upstream scheduled non-fatal at M158); AssertFrameWas
+     Committed NOTREACHED -> LOG; destructor NOTREACHED -> LOG; adshield +
+     webauthn-finish evaluate routed through the 297 choke-point shape; fleet
+     kill switch (aegis-inject-off file at Download ROOT, Diagnostics line);
+     harvestTombstoneLog now reads -b crash -v threadtime (298 scanned main
+     buffer, provably unmatchable); dumpSignal Integer.reverse() BIT-reversal
+     bug fixed -> manifests now carry signal + context PC + module+offset.
+     Chain validator PASS (13 hunks). r264 dispatched @ 299.

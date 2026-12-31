@@ -1,0 +1,500 @@
+# 299 - defuse the three proven native fatal sites on the
+# page-JS evaluate path + fleet kill switch + evidence
+# parser fix (2026-12-31)
+#
+# ROOT CAUSE, DISASSEMBLED FROM THE r259 TOMBSTONE AGAINST
+# THE r263 APK'S OWN libchrome.so (BuildId db19ada909ca54fcf
+# 202af6a4dd74366f58b78e2 - byte-identical match):
+# Site A (12-30 21:17; the class of today's 14:48:36 and
+# 14:49:12 crashpad deaths too): Java
+# WebContentsImpl.evaluateJavaScript (X0) -> JNI ->
+# WebContentsAndroid::EvaluateJavaScript ->
+# RenderFrameHostImpl::ExecuteJavaScript - whose release
+# build carries TWO unconditional fatals:
+#   CHECK(CanExecuteJavaScript()) - false for every normal
+#     http(s) page unless RenderFrameHost::
+#     AllowInjectingJavaScript() was called; this fork
+#     never called it (g_allow_injecting_javascript stays
+#     false - proven against the 156.0.8078.79 tree).
+#   AssertFrameWasCommitted() -> NOTREACHED() - fatal
+#     whenever the evaluate lands inside the commit window
+#     of a reload/redirect (lifecycle kSpeculative /
+#     kPendingCommit), which is exactly the portal-reload
+#     race every inject lane rides into.
+# Site B (12-30 22:30 and 12-31 10:59, pure-native stacks):
+#   ~WebContentsOfBrowserContext NOTREACHED() - BrowserContext
+#   destroyed while WebContents are open (the tombstone's
+#   'shutdown web_contents/creator' crash key + the
+#   no_source_info/unknown owner strings match the
+#   disassembly byte-for-byte).
+# Every fatal is now defused at the site:
+# 1. web_contents_android.cc EvaluateJavaScript calls the
+#    sanctioned RenderFrameHost::AllowInjectingJavaScript()
+#    and degrades CHECK(rvh, NotFatalUntil::M158) - still
+#    fatal on 156 - to a graceful early return.
+# 2. render_frame_host_impl.cc AssertFrameWasCommitted()
+#    logs instead of NOTREACHED (covers ExecuteJavaScript,
+#    ExecuteJavaScriptMethod, InIsolatedWorld, ForTests).
+# 3. web_contents_impl.cc ~WebContentsOfBrowserContext()
+#    logs the dangling-WebContents leak instead of
+#    NOTREACHED.
+# Java belt-and-suspenders + evidence:
+# 4. AegisAdShield's raw evaluate (the r263 14:49:11 ->
+#    14:49:12 death breadcrumb 'adshield: inject') moves
+#    through the 297 choke-point shape; webauthn finish
+#    response routed too; kill switch honored everywhere.
+# 5. Fleet kill switch: aegis-inject-off file at the
+#    Download ROOT stands down all page-JS lanes; status
+#    shown in Diagnostics.
+# 6. harvestTombstoneLog reads the CRASH buffer (-b crash
+#    -v threadtime) - 298 scanned main with -v brief and
+#    could never match F DEBUG (r263: ring count 0 while
+#    the diagnostics tail showed the tombstones).
+# 7. dumpSignal: the 287 parser used Integer.reverse()
+#    (BIT reversal) instead of little-endian bytes - no
+#    minidump ever decoded. Now: signal + context PC +
+#    module+offset, so the next crash self-attributes.
+# Validation: git apply --check on exact pre-299 states
+# (upstream 156.0.8078.79 tags for the .cc files,
+# settings-inventory of run 52925678500 for the .java
+# files).
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+index 8a20b15..d5bbcdc 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java
+@@ -109,8 +109,45 @@ public final class AegisAdShield {
+                                         "adshield: skip committing doc");
+                                 return;
+                             }
++                            // AEGIS (patch 299): fleet kill switch -
++                            // aegis-inject-off in Downloads silences
++                            // this lane.
++                            if (AegisCrashTrap.injectionsDisabled()) {
++                                AegisCrashTrap.breadcrumb(
++                                        "adshield: inject off");
++                                return;
++                            }
+                             AegisCrashTrap.breadcrumb("adshield: inject");
+-                            wc.evaluateJavaScript(SHELL_JS, null);
++                            // AEGIS (patch 299): the r263 device report
++                            // pins the 14:49:11 -> 14:49:12 death
++                            // (breadcrumb "adshield: inject" -> crashpad
++                            // dump) on THIS call: the 288 guards ran one
++                            // turn earlier and the reload tears the frame
++                            // down inside THIS turn. The evaluate moves
++                            // one extra looper turn later (patch 297
++                            // choke-point shape): full guard set
++                            // re-checked there. A dropped CSS
++                            // application is invisible; a brk kills the
++                            // browser.
++                            new android.os.Handler(
++                                    android.os.Looper.getMainLooper())
++                                    .post(() -> {
++                                        try {
++                                            WebContents wc2 =
++                                                    t.getWebContents();
++                                            if (wc2 == null
++                                                    || wc2.isDestroyed()) {
++                                                return;
++                                            }
++                                            if (t.isLoading()) return;
++                                            wc2.evaluateJavaScript(
++                                                    SHELL_JS, null);
++                                        } catch (Throwable tr2) {
++                                            AegisCrashTrap.breadcrumb(
++                                                    "adshield defer threw: "
++                                                    + tr2);
++                                        }
++                                    });
+                         } catch (Throwable tr) {
+                             AegisCrashTrap.breadcrumb(
+                                     "adshield inject threw: " + tr);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+index 095917e..a6b18e7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisCrashTrap.java
+@@ -443,6 +443,19 @@ public final class AegisCrashTrap {
+                 .append(sTombstonesInRing)
+                 .append(" (harvested to aegis-native-crash.txt"
+                         + " in Downloads)\n");
++        // AEGIS (patch 299): the fleet kill switch status belongs in
++        // every report - the user must see why lanes are idle.
++        try {
++            sb.append("Injection kill switch: ")
++                    .append(injectionsDisabled()
++                            ? "ON - aegis-inject-off present, all"
++                              + " page-JS lanes idle\n"
++                            : "off - create aegis-inject-off in"
++                              + " Downloads to disable ad shield +"
++                              + " passkey lanes\n");
++        } catch (Throwable swErr) {
++            sb.append("Injection kill switch: (unreadable)\n");
++        }
+         // AEGIS (patch 294): the live trail IS the crash evidence the
+         // user looks for in the file manager - its status belongs in
+         // this summary, on-device, so "no file in Downloads" has an
+@@ -773,57 +786,129 @@ public final class AegisCrashTrap {
+         return sb.toString();
+     }
+ 
+-    /** AEGIS (patch 287): minimal MDMP header parse. The exception
+-     *  stream (type 6) ExceptionCode field carries the fatal signal
+-     *  number on Linux/Android minidumps; ExceptionAddress is the
+-     *  crashing PC. Best effort, never throws. */
++    /** AEGIS (patch 299): full MDMP triage. The 287 parser fed
++     *  every Integer.reverse call a BIT-reversed value instead of the
++     *  little-endian byte order, so the exception stream never
++     *  matched and the manifests shipped with no signal line (r263:
++     *  two real crashpad dumps reached the build channel with zero
++     *  attribution). This version parses properly and reports the
++     *  signal code, the faulting thread's context PC and the module
++     *  the PC lands in (module+offset) - enough to disassemble the
++     *  crash site without the binary. Best effort, never throws. */
+     private static String dumpSignal(File dump) {
+-        java.io.RandomAccessFile raf = null;
+         try {
+-            raf = new java.io.RandomAccessFile(dump, "r");
+-            byte[] magic = new byte[4];
+-            raf.readFully(magic);
+-            if (magic[0] != 'M' || magic[1] != 'D'
+-                    || magic[2] != 'M' || magic[3] != 'P') {
++            byte[] all = java.nio.file.Files.readAllBytes(dump.toPath());
++            if (all.length < 32) return "";
++            if (all[0] != 'M' || all[1] != 'D' || all[2] != 'M'
++                    || all[3] != 'P') {
+                 return "";
+             }
+-            raf.seek(8);
+-            int streams = Integer.reverse(raf.readInt());
+-            raf.seek(12);
+-            int dirRva = Integer.reverse(raf.readInt());
+-            if (streams < 0 || streams > 64) return "";
++            int streams = u32le(all, 8);
++            int dirRva = u32le(all, 12);
++            if (streams <= 0 || streams > 64 || dirRva <= 0
++                    || dirRva + 12 * streams > all.length) {
++                return "";
++            }
++            String sig = "";
++            long pc = 0;
+             for (int i = 0; i < streams; i++) {
+-                raf.seek(dirRva + 12L * i);
+-                int type = Integer.reverse(raf.readInt());
+-                int size = Integer.reverse(raf.readInt());
+-                int rva = Integer.reverse(raf.readInt());
+-                if (type == 6 && size >= 24) {
+-                    raf.seek(rva + 8);
+-                    int code = Integer.reverse(raf.readInt());
+-                    StringBuilder sb = new StringBuilder("signal: ")
+-                            .append(decodeSignal(code));
+-                    try {
+-                        raf.seek(rva + 24);
+-                        long pc = Long.reverse(raf.readLong());
+-                        if (pc != 0) {
+-                            sb.append("  pc 0x")
+-                                    .append(Long.toHexString(pc));
++                int e = dirRva + 12 * i;
++                int type = u32le(all, e);
++                int rva = u32le(all, e + 8);
++                if (type != 6 || rva <= 0
++                        || rva + 168 > all.length) {
++                    continue;
++                }
++                int code = u32le(all, rva + 8);
++                long fault = u64le(all, rva + 24);
++                sig = "signal: " + decodeSignal(code) + " (code "
++                        + code + ")";
++                if (fault != 0) {
++                    sig += "  fault 0x" + Long.toHexString(fault);
++                }
++                int ctxSize = u32le(all, rva + 160);
++                int ctxRva = u32le(all, rva + 164);
++                if (ctxSize >= 272 && ctxRva > 0
++                        && ctxRva + 272 <= all.length) {
++                    pc = u64le(all, ctxRva + 264);
++                    if (pc != 0) {
++                        sig += "  pc 0x" + Long.toHexString(pc);
++                    }
++                }
++                break;
++            }
++            if (pc != 0) {
++                for (int i = 0; i < streams; i++) {
++                    int e = dirRva + 12 * i;
++                    int type = u32le(all, e);
++                    int rva = u32le(all, e + 8);
++                    if (type != 4 || rva <= 0
++                            || rva + 4 > all.length) {
++                        continue;
++                    }
++                    int mods = u32le(all, rva);
++                    if (mods < 0 || mods > 128) continue;
++                    for (int m = 0; m < mods; m++) {
++                        int mo = rva + 4 + 108 * m;
++                        if (mo + 108 > all.length) break;
++                        long base = u64le(all, mo);
++                        int size = u32le(all, mo + 8);
++                        int nameRva = u32le(all, mo + 20);
++                        if (size > 0 && pc >= base
++                                && pc < base + size) {
++                            String name = miniString(all, nameRva);
++                            sig += "  in " + (name == null
++                                    ? "?" : shortName(name))
++                                    + "+0x" + Long.toHexString(
++                                            pc - base);
++                            break;
+                         }
+-                    } catch (Throwable ignored) {
+                     }
+-                    return sb.append('\n').toString();
++                    break;
+                 }
+             }
++            return sig.isEmpty() ? "" : sig + '\n';
+         } catch (Throwable ignored) {
+-        } finally {
+-            if (raf != null) {
+-                try {
+-                    raf.close();
+-                } catch (Throwable ignored) {
+-                }
++            return "";
++        }
++    }
++
++    /** AEGIS (patch 299): little-endian u32 reader (the 287 parser's
++     *  Integer.reverse bug reversed bits, not bytes). */
++    private static int u32le(byte[] b, int off) {
++        return (b[off] & 0xff) | ((b[off + 1] & 0xff) << 8)
++                | ((b[off + 2] & 0xff) << 16)
++                | ((b[off + 3] & 0xff) << 24);
++    }
++
++    private static long u64le(byte[] b, int off) {
++        return (u32le(b, off) & 0xffffffffL)
++                | ((long) u32le(b, off + 4)) << 32;
++    }
++
++    /** AEGIS (patch 299): MINIDUMP_STRING at |rva|: u32 byte-length
++     *  + UTF-16LE body. */
++    private static String miniString(byte[] b, int rva) {
++        try {
++            if (rva <= 0 || rva + 4 > b.length) return null;
++            int len = u32le(b, rva);
++            if (len < 0 || len > 1024 || rva + 4 + len > b.length) {
++                return null;
+             }
++            StringBuilder sb = new StringBuilder();
++            for (int i = 0; i + 1 < len; i += 2) {
++                sb.append((char) ((b[rva + 4 + i] & 0xff)
++                        | ((b[rva + 5 + i] & 0xff) << 8)));
++            }
++            return sb.toString();
++        } catch (Throwable t) {
++            return null;
+         }
+-        return "";
++    }
++
++    private static String shortName(String path) {
++        int s = path.lastIndexOf('/');
++        return s >= 0 ? path.substring(s + 1) : path;
+     }
+ 
+     /** AEGIS (patch 287): Linux signal numbers as crashpad writes
+@@ -1149,6 +1234,35 @@ public final class AegisCrashTrap {
+         }
+     }
+ 
++    // -------- patch 299: fleet injection kill switch --------
++
++    /** AEGIS (patch 299): the last-resort circuit breaker. When the
++     *  file aegis-inject-off exists at the Download ROOT, every AEGIS
++     *  page-JS injection lane (ad shield, passkey polyfill, drain
++     *  tick) stands down - the user stops a crash-loop by creating
++     *  one file in the file manager, no settings UI needed. Checked
++     *  at most once per 5 s. */
++    private static volatile long sInjectOffAt;
++    private static volatile boolean sInjectOff;
++
++    public static boolean injectionsDisabled() {
++        long now = android.os.SystemClock.elapsedRealtime();
++        if (now - sInjectOffAt > 5000) {
++            boolean off;
++            try {
++                File dir = android.os.Environment
++                        .getExternalStoragePublicDirectory(
++                                android.os.Environment.DIRECTORY_DOWNLOADS);
++                off = new File(dir, "aegis-inject-off").exists();
++            } catch (Throwable t) {
++                off = false;
++            }
++            sInjectOff = off;
++            sInjectOffAt = now;
++        }
++        return sInjectOff;
++    }
++
+     // -------- patch 251: native-dump harvest --------
+ 
+     // -------- patch 298: tombstone-log harvest --------
+@@ -1175,8 +1289,15 @@ public final class AegisCrashTrap {
+ 
+     private static void harvestTombstoneLog(Context app) {
+         try {
++            // AEGIS (patch 299): the tombstone lives in the CRASH
++            // buffer, not main - the r263 diagnostics proved it (its
++            // own crash-buffer tail showed F DEBUG blocks while this
++            // harvest, scanning main with -v brief, reported
++            // "tombstones in log ring: 0"). threadtime matches the
++            // block markers the expansion below greps for.
+             Process p = Runtime.getRuntime().exec(
+-                    new String[] {"logcat", "-d", "-v", "brief"});
++                    new String[] {"logcat", "-d", "-b", "crash",
++                            "-v", "threadtime"});
+             java.io.BufferedReader br = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(p.getInputStream(),
+                             "UTF-8"));
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index a875017..c5aeca5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -407,6 +407,9 @@ public final class AegisWebAuthnBridge {
+                 WebContents wc = tab.getWebContents();
+                 if (wc == null || wc.isDestroyed()) return;
+                 if (tab.isLoading()) return;
++                // AEGIS (patch 299): fleet kill switch - re-checked
++                // in the same later turn as the JNI call itself.
++                if (AegisCrashTrap.injectionsDisabled()) return;
+                 if (expectedSpec != null) {
+                     GURL url = tab.getUrl();
+                     String now = url == null ? "" : url.getSpec();
+@@ -459,6 +462,13 @@ public final class AegisWebAuthnBridge {
+                                         "webauthn: inject skip committing");
+                                 return;
+                             }
++                            // AEGIS (patch 299): fleet kill switch -
++                            // stop before arming the drain tick too.
++                            if (AegisCrashTrap.injectionsDisabled()) {
++                                AegisCrashTrap.breadcrumb(
++                                        "webauthn: inject off");
++                                return;
++                            }
+                             // AEGIS (patch 297): the JNI call moves
+                             // one looper turn later through
+                             // safeEvaluate (full guard set re-checked
+@@ -524,6 +534,9 @@ public final class AegisWebAuthnBridge {
+                                 "webauthn: drain skip committing");
+                         return;
+                     }
++                    // AEGIS (patch 299): kill switch stops the tick
++                    // entirely (no re-arm while the file exists).
++                    if (AegisCrashTrap.injectionsDisabled()) return;
+                     // AEGIS (patch 297): the tick's own guards ran in
+                     // THIS turn; the JNI call moves one looper turn
+                     // later through safeEvaluate, which re-checks the
+@@ -884,10 +897,13 @@ public final class AegisWebAuthnBridge {
+                         }
+                         return;
+                     }
+-                    wc.evaluateJavaScript(
++                    // AEGIS (patch 299): the finish response routes
++                    // through the 297 choke point too - one looper
++                    // turn later, full guard set re-checked there.
++                    safeEvaluate(tab, null,
+                             "window.__aegisWebauthnFinish('"
+                             + reqId + "'," + ok + ",'" + payload + "')",
+-                            null);
++                            null, "finish");
+                 } catch (Throwable t) {
+                     AegisCrashTrap.breadcrumb(
+                             "webauthn finish threw: " + t);
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 4109489..f1911cb 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -20109,7 +20109,15 @@ void RenderFrameHostImpl::AssertFrameWasCommitted() const {
+     return;
+   }
+ 
+-  NOTREACHED();
++  // AEGIS (patch 299): NOTREACHED() is an unconditional fatal in
++  // release (NotReachedNoreturnError -> brk -> SIGTRAP). It fires
++  // whenever an embedder evaluate lands inside the commit window of a
++  // reload/redirect - exactly the portal-reload race the fleet hits -
++  // and the Java side cannot observe lifecycle_state, so this is the
++  // defusal point. Log and let the caller proceed: the mojo message to
++  // an unbound frame is dropped instead of killing the browser.
++  LOG(ERROR) << "AEGIS 299: JS evaluate on uncommitted frame,"
++             << " message dropped";
+ }
+ 
+ void RenderFrameHostImpl::AssertBrowserContextShutdownHasntStarted() {
+diff --git a/content/browser/web_contents/web_contents_android.cc b/content/browser/web_contents/web_contents_android.cc
+index 45b782a..23d03cd 100644
+--- a/content/browser/web_contents/web_contents_android.cc
++++ b/content/browser/web_contents/web_contents_android.cc
+@@ -38,6 +38,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/message_port_provider.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
+@@ -603,8 +604,29 @@ bool WebContentsAndroid::InitializeRenderFrameForJavaScript() {
+ void WebContentsAndroid::EvaluateJavaScript(JNIEnv* env,
+                                             const JavaRef<jstring>& script,
+                                             const JavaRef<jobject>& callback) {
++  // AEGIS (patch 299): the fleet-wide SIGTRAP (brk) that killed the
++  // browser ~1 s after every "inject" breadcrumb traces into the
++  // native evaluate pipeline this Java entry point opens (tombstone:
++  // hq.run -> WebContentsImpl.X0 -> libchrome.so brk, BuildId
++  // db19ada909ca54fcf202af6a4dd74366f58b78e2). Defusal:
++  // 1. CHECK(CanExecuteJavaScript()) inside RenderFrameHostImpl::
++  //    ExecuteJavaScript is false for every normal http(s) page
++  //    unless the embedder opted in via AllowInjectingJavaScript()
++  //    (g_allow_injecting_javascript starts false and nothing in this
++  //    fork ever called it). The fork's page-JS lanes (ad shield CSS,
++  //    passkey polyfill, portal scripts) are the sanctioned embedder
++  //    use case this API exists for - opt in once here.
++  RenderFrameHost::AllowInjectingJavaScript();
+   RenderViewHost* rvh = web_contents_->GetRenderViewHost();
+-  CHECK(rvh, base::NotFatalUntil::M158);
++  // 2. CHECK(rvh, base::NotFatalUntil::M158) is still fatal on 156 and
++  //    fires when a reload/teardown window transiently leaves the
++  //    WebContents without a RenderViewHost. Upstream scheduled it
++  //    non-fatal for M158 - take that now: a dropped evaluation is
++  //    invisible, a brk kills the browser.
++  if (!rvh) {
++    LOG(ERROR) << "AEGIS 299: no RenderViewHost; evaluate dropped";
++    return;
++  }
+ 
+   if (!InitializeRenderFrameForJavaScript())
+     return;
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index f038e08..3c9860a 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -1290,10 +1290,15 @@ class WebContentsOfBrowserContext : public base::SupportsUserData::Data {
+         web_contents_with_dangling_ptr_to_browser_context);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+-    NOTREACHED()
+-        << "BrowserContext is getting destroyed without first closing all "
+-        << "WebContents (for more info see https://crbug.com/1376879#c44); "
+-        << "creator = " << creator;
++    // AEGIS (patch 299): NOTREACHED() here is an unconditional fatal
++    // in release. The 12-30 22:30 and 12-31 10:59 tombstones are this
++    // exact site: pure-native stacks with the "shutdown
++    // web_contents/creator" crash key ending in brk - a shutdown
++    // ordering leak (WebContents outliving their BrowserContext), not
++    // a condition worth killing the process over on a fleet device.
++    LOG(ERROR) << "AEGIS 299: BrowserContext destroyed without first "
++               << "closing all WebContents (see crbug.com/1376879#c44); "
++               << "creator = " << creator;
+   }
+ 
+   std::unique_ptr<Data> Clone() override {
