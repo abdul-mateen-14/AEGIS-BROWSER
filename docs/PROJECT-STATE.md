@@ -5,7 +5,7 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-31 (1) UTC (r259 native tombstone → 真凶 = AegisWebAuthnBridge 注入竞态；297/298 发航 APK #263)** — user diagnostics
+> Last updated: **2026-12-31 (2) UTC (r264 device dump 诊断：passkey 永不工作 = handleDrained JSON 双重编码实锤；watchdog 三份假报 = 子进程 arm 读共享 trail；wave 300-302 发航 APK #265)** — user diagnostics + fixes
 > 解码 + R8 mapping 符号化钉死崩溃点。上一位：(3) r260 设备视频判定 + 295 发航 #261。
 
 ---
@@ -2397,6 +2397,46 @@ script any time the list gets cluttered (never deletes live runs, never touches 
    Cron payloads must embed this recipe + explicit reschedule rules.
 
 ## 10. Next actions queue (in order)
+
+0. **WAVE 300-302 pushed 2026-12-31 (2) — APK #265 dispatched.** r264 device dump verdicts
+   (user paste + aegis-steps-1798722723833/-2555162 + aegis-crash-native-* + live trail):
+   - **PASSKEY NEVER WORKED - root cause PROVEN and fixed (patch 300):** evaluateJavaScript
+     delivers the JSON-ENCODED script value; DRAIN_JS returns a JS string, so the callback
+     sees a QUOTED string ("[]" / "[{...}]"). The `"[]".equals(result)` guard never matched
+     and `new JSONArray(result)` threw `Value [] of type java.lang.String cannot be converted
+     to JSONArray` on EVERY 350 ms tick (trail floods 3-4x/s) - requests r1-r3 never
+     dispatched, page promise never settled. org.json behavior verified against AOSP main
+     (JSONArray(JSONTokener) -> nextValue -> typeMismatch). Fix: parseDrained() unwraps one
+     JSON layer; empty ticks silent; parse-failure breadcrumbs throttled to 1/30s. Plus
+     finish() gains an error NAME: excludeCredentials hit (the portal always sends its stored
+     credential id wE32295...) -> clean InvalidStateError -> the portal falls back to sign-in
+     instead of duplicating the passkey.
+   - **THREE FALSE "hard native death" reports decoded (patch 301):** install() arms in EVERY
+     process (attachBaseContext) and the breadcrumb trail is a SHARED file - the 18:09:15
+     privileged_process0 (GPU) and 18:12:03 org.aegis.browser reports were CHILD arms reading
+     the main process's fresh trail seconds after a normal restart (it cannot end 'ui: paused'
+     yet). Also the trap's lifecycle hook flagged itself hooked even when the registration
+     threw - the r264 trail has ZERO 'ui: paused' lines, so every clean background read as a
+     death. Fixes: children get the uncaught handler only (no evidence writes);
+     sLifecycleHooked set on success only; "onStop: foreground-lost" (219 marker) counts as a
+     clean end. REAL Aw Snap now self-attributes: dock's TabObserver.onCrash (156 tag
+     verified) -> noteRendererGone(spec) + "Aw Snap (renderer crash) events: N" in
+     diagnostics; pending minidump 743448b2 + the 299-fixed dumpSignal (signal/PC/module)
+     attribute the next crash.
+   - **Avatar + proper toggles shipped (patch 302):** AegisAvatar pulls the desktop-uploaded
+     profile photo (patch-108 item: type setting, key profile/avatar, vault-key AES-GCM no
+     AAD) via new AegisSyncClient.rawPull (generic pull would fabricate an AAD + JSON-parse
+     raw PNG = fail); initials disc fallback; the Aegis ID status row carries the round
+     avatar. New "In your Aegis Account" ChromeSwitchPreference category (Bookmarks /
+     Reading list / Passwords) on the ecosystem page - the Chrome-account look the user
+     showed; the Passwords switch gates AegisPasswordSync at the single cycle choke point
+     (OFF skips everything, deletes nothing).
+   Validation: git apply --check all green on the exact post-299 states (settings-inventory
+   of run 52947907028); brace/paren balance clean; content spot-checks pass. Device test:
+   (a) portal "Add passkey" now CONFIRMS via the native dialog and registers (or cleanly
+   falls back to sign-in for the existing credential); (b) Diagnostics shows the Aw Snap
+   counter; (c) NO new aegis-crash-native files after normal backgrounding; (d) Aegis ID
+   row shows avatar + toggles.
 
 0. **WAVE 287-289 pushed 2026-12-29 — APK #257 (52491297164) @ 2a923ed.**
    证据 watchdog（resume 打点 + aegis-crash-native 落 Downloads + cache-dir
