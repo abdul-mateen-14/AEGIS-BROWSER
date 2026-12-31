@@ -1,0 +1,204 @@
+300 - passkey drain JSON unwrap: THE passkey fix (2026-12-31)
+#
+# PROVEN ROOT CAUSE OF 'passkey still not working' (r264 device
+# trail): handleDrained compared the evaluateJavaScript payload
+# against the plain text '[]' and parsed it with new JSONArray.
+# But evaluateJavaScript delivers the JSON-ENCODED form of the
+# script value, and DRAIN_JS returns a JS STRING - so the callback
+# sees a QUOTED string. '"[]"' != '[]', the guard never matched,
+# and org.json threw 'Value [] of type java.lang.String cannot be
+# converted to JSONArray' on EVERY 350 ms tick (3-4x per second in
+# the trail) - including for the real queued requests r1-r3
+# (navigator.credentials.create on the ID portal). No request ever
+# dispatched, the page promise never settled, the site kept
+# retrying. Passkeys could never work.
+# Fix: parseDrained() unwraps one JSON layer (JSONTokener handles
+# both the quoted and the plain form); empty ticks stay silent;
+# parse failures breadcrumb at most once per 30 s (the r264 trail
+# drowned in per-tick drain spam).
+# Also: finish() gains an error NAME (InvalidStateError when
+# excludeCredentials matches a vault credential - the r264 capture
+# trail shows the portal always sending its stored credential id,
+# so an unguarded create would register a duplicate; the spec
+# answer makes the portal fall back to sign-in).
+# Validation: git apply --check against the exact post-299 file
+# state (settings-inventory artifact of run 52947907028).
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index c5aeca5..41fc6f0 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -21,6 +21,7 @@ import org.chromium.url.GURL;
+ 
+ import org.json.JSONArray;
+ import org.json.JSONObject;
++import org.json.JSONTokener;
+ 
+ import java.util.ArrayList;
+ import java.util.HashMap;
+@@ -123,12 +124,12 @@ public final class AegisWebAuthnBridge {
+         function(){ return Promise.resolve(true); };
+       PublicKeyCredential.isConditionalMediationAvailable =
+         function(){ return Promise.resolve(true); }; } } catch (e) {}
+-  window.__aegisWebauthnFinish = function(reqId, ok, payload){
++  window.__aegisWebauthnFinish = function(reqId, ok, payload, errName){
+     var p = window.__aegisPending[reqId]; if (!p) return;
+     delete window.__aegisPending[reqId];
+     if (!ok) { p.reject(new DOMException(
+         new TextDecoder().decode(new Uint8Array(d64u(payload))),
+-        'NotAllowedError')); return; }
++        errName || 'NotAllowedError')); return; }
+     try { p.resolve(build(JSON.parse(
+         new TextDecoder().decode(new Uint8Array(d64u(payload)))))); }
+     catch (e) { p.reject(e); } };
+@@ -558,12 +559,57 @@ public final class AegisWebAuthnBridge {
+         }, DRAIN_INTERVAL_MS);
+     }
+ 
++    /** AEGIS (patch 300): parse the drain callback result. The old
++     *  code compared the payload to the plain text "[]" and parsed
++     *  it with new JSONArray(String) - both wrong, because
++     *  evaluateJavaScript delivers the JSON-ENCODED form of the
++     *  script value: DRAIN_JS returns a JS string, so the callback
++     *  sees a QUOTED string ("[]" / "[{...}]"). The guard never
++     *  matched and the parse threw on every 350 ms tick - the r264
++     *  device trail shows the throw flooding 3-4x per second and
++     *  requests r1-r3 never dispatching (passkeys never worked).
++     *  This version unwraps one JSON layer first. Returns null for
++     *  absent/empty queues; parse failures breadcrumb at most once
++     *  per 30 s. Never throws. */
++    @Nullable
++    private static JSONArray parseDrained(@Nullable String result) {
++        if (result == null) return null;
++        String text = result.trim();
++        if (text.isEmpty() || "null".equals(text)) return null;
++        try {
++            Object value = new JSONTokener(text).nextValue();
++            if (value instanceof String) {
++                String inner = ((String) value).trim();
++                if (inner.isEmpty() || "null".equals(inner)) {
++                    return null;
++                }
++                Object innerValue = new JSONTokener(inner).nextValue();
++                return (innerValue instanceof JSONArray)
++                        ? (JSONArray) innerValue : null;
++            }
++            return (value instanceof JSONArray) ? (JSONArray) value : null;
++        } catch (Throwable t) {
++            long now = android.os.SystemClock.elapsedRealtime();
++            if (now - sLastParseCrumbAt > 30000) {
++                sLastParseCrumbAt = now;
++                AegisCrashTrap.breadcrumb(
++                        "webauthn drain parse failed: " + t);
++            }
++            return null;
++        }
++    }
++
++    /** AEGIS (patch 300): throttle for the drain-parse breadcrumb. */
++    private static volatile long sLastParseCrumbAt;
++
+     private static void handleDrained(
+             Tab tab, String spec, @Nullable String result) {
+         try {
+-            if (result == null || result.isEmpty()
+-                    || "[]".equals(result)) return;
+-            JSONArray items = new JSONArray(result);
++            // AEGIS (patch 300): the JSON-unwrap parse (see
++            // parseDrained) - empty ticks stay silent, real queues
++            // dispatch again.
++            JSONArray items = parseDrained(result);
++            if (items == null) return;
+             for (int i = 0; i < items.length(); i++) {
+                 JSONObject item = items.getJSONObject(i);
+                 String reqId = item.optString("reqId");
+@@ -642,9 +688,60 @@ public final class AegisWebAuthnBridge {
+                                                 .UTF_8)));
+     }
+ 
++    /** AEGIS (patch 300): true when the local vault already holds any
++     *  of the excluded credential ids. Runs on the drain executor
++     *  (a plain vault file read, same idiom as the create path).
++     *  Never throws. */
++    private static boolean vaultHoldsCredential(
++            java.util.List<String> ids) {
++        try {
++            if (sActivity == null) return false;
++            AegisPwVault vault = new AegisPwVault(sActivity);
++            for (AegisPwVault.Entry entry : vault.list()) {
++                if (entry != null && ids.contains(entry.credentialId)) {
++                    return true;
++                }
++            }
++        } catch (Throwable t) {
++            AegisCrashTrap.breadcrumb(
++                    "webauthn exclude check threw: " + t);
++        }
++        return false;
++    }
++
+     private static void handleCreate(Tab tab, String reqId, String rpId,
+             String origin, JSONObject opts, byte[] challenge) {
+         try {
++            // AEGIS (patch 300): honor excludeCredentials. The r264
++            // capture trail shows the ID portal always sending the
++            // credential it already knows (excludeCredentials id
++            // wE32295...): without this check a fixed drain would
++            // register a duplicate passkey instead of telling the
++            // site the authenticator already holds one - the spec
++            // answer is a clean InvalidStateError, which makes the
++            // portal fall back to sign-in (get).
++            JSONArray excluded = opts.optJSONArray("excludeCredentials");
++            if (excluded != null && excluded.length() > 0
++                    && sActivity != null) {
++                java.util.List<String> ids = new ArrayList<>();
++                for (int i = 0; i < excluded.length(); i++) {
++                    JSONObject row = excluded.optJSONObject(i);
++                    if (row != null && !row.optString("id").isEmpty()) {
++                        ids.add(row.optString("id"));
++                    }
++                }
++                if (!ids.isEmpty() && vaultHoldsCredential(ids)) {
++                    AegisCrashTrap.breadcrumb(
++                            "webauthn: create excluded - credential"
++                            + " already on device");
++                    finish(tab, reqId, false,
++                            b64u(("The authenticator already contains"
++                                    + " a credential excluded by this"
++                                    + " request").getBytes()),
++                            "InvalidStateError");
++                    return;
++                }
++            }
+             JSONObject user = opts.optJSONObject("user");
+             String username = user != null
+                     ? user.optString("name", "") : "";
+@@ -859,6 +956,16 @@ public final class AegisWebAuthnBridge {
+      *  cannot be injected through page data. */
+     private static void finish(
+             Tab tab, String reqId, boolean ok, String payload) {
++        finish(tab, reqId, ok, payload, null);
++    }
++
++    /** AEGIS (patch 300): carries a WebAuthn error NAME with the
++     *  rejection (InvalidStateError for excludeCredentials hits) so
++     *  the site's own fallback logic can branch on it; null keeps
++     *  the historical NotAllowedError. */
++    private static void finish(
++            Tab tab, String reqId, boolean ok, String payload,
++            @Nullable String errorName) {
+         Handler handler = sHandler;
+         if (handler == null) return;
+         if (!ok) {
+@@ -902,7 +1009,11 @@ public final class AegisWebAuthnBridge {
+                     // turn later, full guard set re-checked there.
+                     safeEvaluate(tab, null,
+                             "window.__aegisWebauthnFinish('"
+-                            + reqId + "'," + ok + ",'" + payload + "')",
++                            + reqId + "'," + ok + ",'" + payload
++                            + "','"
++                            + (errorName == null
++                                    ? "NotAllowedError" : errorName)
++                            + "')",
+                             null, "finish");
+                 } catch (Throwable t) {
+                     AegisCrashTrap.breadcrumb(
