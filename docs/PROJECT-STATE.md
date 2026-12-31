@@ -89,6 +89,13 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 - **#263** = run @ 297/298 commit（dispatch 于 2026-12-31 UTC）。设备下一步：装 r263 →
   复现 portal reload（若仍崩，Diagnostics 会显示 "Native tombstones in log ring: N" 并
   产出 aegis-native-crash.txt）→ 期望：不再崩 + Passkey 层照常工作。
+  **判定（watchdog 2027-01-01 复核）：GREEN** — run 52925678500（job 163856105938）success
+  @ head dfdf976；job log 6446/6447 行确认 "Applying 297-webauthn-safe-evaluate-choke-point.patch"
+  与 "Applying 298-native-tombstone-harvest-healing-arm.patch" 均已应用，BUILD_DONE=1；
+  artifacts 全套（APK 140 MB + r8-mapping + settings-inventory，未过期）；发布
+  build-156.0.8078.79-r263（已 publish，APK 资产 338 MB）：
+  https://github.com/abdul-mateen-14/AEGIS-BROWSER/releases/tag/build-156.0.8078.79-r263 。
+  本块无需后续动作；设备侧结论以 r263/r264 Aw Snap 回归排查（299-302 波次）为准。
 
 **UPDATE 2026-12-31 (0) — r261 设备截图判定：trap 从未 arm（storage 理论被推翻）+ 296（本日后已 push 为 7545916，#262 全绿，设备已装）：**
 - **设备 Diagnostics 截图解码（决定性）**：LIVE trail 行为 "direct file MISSING; MediaStore
