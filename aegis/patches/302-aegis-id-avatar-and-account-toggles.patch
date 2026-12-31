@@ -18,6 +18,25 @@
 # 3. Passwords switch gates AegisPasswordSync at its single cycle
 #    choke point (startup, tick, store-change debounce, manual):
 #    OFF skips every cycle, deletes nothing.
+# 4. Fix-forward for run 52982432085 (APK #265): the new
+#    AegisAvatar.java was never registered in
+#    chrome_java_sources.gni, so chrome_java never compiled it and
+#    javac died with 'cannot find symbol: AegisAvatar' (4 errors)
+#    plus the 'missing GN deps' hint - the patch 236/247 lesson
+#    (every new .java file needs its own sources entry) re-learned
+#    the hard way. One line next to AegisAdShield.
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index ec87d9d..4e64763 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -72,6 +72,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisAdShield.java",
++  "java/src/org/chromium/chrome/browser/aegis/AegisAvatar.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisPasswordListDialog.java",
+   "java/src/org/chromium/chrome/browser/aegis/AegisEngineIcons.java",
+   "java/src/org/chromium/chrome/browser/aegis/home/AegisHomeView.java",
 diff --git a/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml b/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml
 index ad362b9..cd09a71 100644
 --- a/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml
