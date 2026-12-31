@@ -1,0 +1,488 @@
+302 - Aegis ID avatar + Chrome-style account toggles (2026-12-31)
+#
+# User request: 'use avatar in aegis id and also proper toggle
+# system like i showed' (screenshots: the Chrome account page -
+# avatar photo + 'In your Google Account' switch rows).
+# 1. AegisAvatar: pulls the desktop-uploaded profile photo (patch
+#    108 item: type 'setting', key profile/avatar, AES-GCM with
+#    the vault key and NO AAD) via a new rawPull() on the sync
+#    client (the generic pull() would fabricate an AAD and try to
+#    JSON-parse raw PNG bytes). Cached in the private dir, drawn
+#    round; an initials disc renders when no photo exists. The
+#    Aegis ID status row (ecosystem page) carries it.
+# 2. 'In your Aegis Account' switch category on the ecosystem
+#    page: Bookmarks / Reading list / Passwords - proper
+#    ChromeSwitchPreference rows instead of the checkboxes hidden
+#    inside the sign-in dialog (patch 209). Wired to the same
+#    persisted prefs the engines read; visible when signed in.
+# 3. Passwords switch gates AegisPasswordSync at its single cycle
+#    choke point (startup, tick, store-change debounce, manual):
+#    OFF skips every cycle, deletes nothing.
+diff --git a/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml b/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml
+index ad362b9..cd09a71 100644
+--- a/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml
++++ b/chrome/android/java/res/xml/aegis_ecosystem_preferences.xml
+@@ -26,6 +26,22 @@ found in the LICENSE file.
+         android:title="Sign out"
+         android:visible="false" />
+     </org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory>
++    <!-- AEGIS (patch 302): the account data toggles as proper switch
++         rows (the Chrome-account look the user showed). Visible only
++         while signed in; wired in AegisEcosystemSettings. -->
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="aegis_account_data_category"
++        android:title="In your Aegis Account">
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="aegis_sync_bookmarks"
++        android:title="Bookmarks" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="aegis_sync_readinglist"
++        android:title="Reading list" />
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="aegis_sync_passwords"
++        android:title="Passwords and passkeys" />
++    </org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory>
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="aegis_products"
+         android:title="AM Products"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAvatar.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAvatar.java
+new file mode 100644
+index 0000000..1830679
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisAvatar.java
+@@ -0,0 +1,193 @@
++// Copyright 2026 The Aegis Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.aegis;
++
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.BitmapShader;
++import android.graphics.Canvas;
++import android.graphics.Matrix;
++import android.graphics.Paint;
++import android.graphics.Shader;
++import android.os.Handler;
++import android.os.Looper;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.util.Collections;
++
++/** AEGIS (patch 302): the Aegis ID profile picture on Android.
++ *
++ * The desktop client (patch 108) uploads a PNG to the sync backend as a
++ * client-sealed "setting" item (key profile/avatar; AES-GCM with the
++ * vault key, NO AAD). This class pulls the same item raw, decrypts it,
++ * caches the PNG in the private dir and renders it round; when no photo
++ * exists (or the session has no vault key) it renders an initials disc
++ * from the signed-in email - the Chrome-account-style avatar the
++ * account rows show (the r264 user request: "use avatar in aegis id").
++ * Never throws from any public entry point.
++ */
++@NullMarked
++public final class AegisAvatar {
++    private static final String ITEM_KEY = "profile/avatar";
++    private static final String CACHE_FILE = "aegis_avatar.png";
++    private static final String TAG = "AegisAvatar";
++    private static volatile boolean sPulledThisSession;
++    private static final java.util.concurrent.ExecutorService sExecutor =
++            java.util.concurrent.Executors.newSingleThreadExecutor();
++
++    private AegisAvatar() {}
++
++    /** The cached avatar photo, or null when none was pulled yet. */
++    public static @Nullable Bitmap cached(Context context) {
++        try {
++            File file = new File(context.getFilesDir(), CACHE_FILE);
++            if (!file.exists() || file.length() == 0) return null;
++            return BitmapFactory.decodeFile(file.getAbsolutePath());
++        } catch (Throwable t) {
++            return null;
++        }
++    }
++
++    /** Round initials disc from the email (fallback; empty email
++     *  renders a plain tinted disc). */
++    public static Bitmap initials(Context context, String email) {
++        int density =
++                (int) (context.getResources().getDisplayMetrics().density
++                        * 40f);
++        if (density < 40) density = 40;
++        Bitmap out = Bitmap.createBitmap(density, density,
++                Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(out);
++        int hue = Math.abs((email == null ? "aegis" : email).hashCode())
++                % 360;
++        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        paint.setColor(android.graphics.Color.HSVToColor(
++                new float[] {hue, 0.55f, 0.45f}));
++        canvas.drawCircle(density / 2f, density / 2f, density / 2f, paint);
++        String letter = "A";
++        if (email != null && !email.isEmpty()) {
++            String localPart = email.contains("@")
++                    ? email.substring(0, email.indexOf('@')) : email;
++            if (!localPart.isEmpty()) {
++                letter = localPart.substring(0, 1).toUpperCase();
++            }
++        }
++        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
++        text.setColor(android.graphics.Color.WHITE);
++        text.setTextSize(density * 0.42f);
++        text.setTextAlign(Paint.Align.CENTER);
++        int yOffset = (int) ((text.descent() + text.ascent()) / 2f);
++        canvas.drawText(letter, density / 2f, density / 2f - yOffset,
++                text);
++        return out;
++    }
++
++    /** Circular crop, downscaled to at most 160 px. */
++    public static Bitmap circle(@Nullable Bitmap src) {
++        if (src == null) return null;
++        try {
++            int side = Math.min(src.getWidth(), src.getHeight());
++            int target = Math.min(side, 160);
++            Bitmap out = Bitmap.createBitmap(target, target,
++                    Bitmap.Config.ARGB_8888);
++            Canvas canvas = new Canvas(out);
++            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++            paint.setShader(new BitmapShader(src, Shader.TileMode.CLAMP,
++                    Shader.TileMode.CLAMP));
++            float left = (src.getWidth() - side) / 2f;
++            float top = (src.getHeight() - side) / 2f;
++            float scale = target / (float) side;
++            Matrix matrix = new Matrix();
++            matrix.postTranslate(-left, -top);
++            matrix.postScale(scale, scale);
++            paint.getShader().setLocalMatrix(matrix);
++            canvas.drawCircle(target / 2f, target / 2f, target / 2f,
++                    paint);
++            return out;
++        } catch (Throwable t) {
++            return src;
++        }
++    }
++
++    /** Pulls the avatar once per session on the sync executor;
++     *  {@code onDone} (optional) runs on the main thread afterwards,
++     *  success or not. */
++    public static void refreshAsync(Context context,
++            @Nullable Runnable onDone) {
++        try {
++            if (sPulledThisSession) {
++                notifyDone(onDone);
++                return;
++            }
++            sPulledThisSession = true;
++            final Context app = context.getApplicationContext();
++            sExecutor.execute(() -> {
++                try {
++                    pullAndCache(app);
++                } catch (Throwable t) {
++                    android.util.Log.w(TAG, "avatar pull failed", t);
++                }
++                notifyDone(onDone);
++            });
++        } catch (Throwable t) {
++            android.util.Log.w(TAG, "refreshAsync failed", t);
++            notifyDone(onDone);
++        }
++    }
++
++    private static void notifyDone(@Nullable Runnable onDone) {
++        if (onDone == null) return;
++        new Handler(Looper.getMainLooper()).post(() -> {
++            try {
++                onDone.run();
++            } catch (Throwable t) {
++                android.util.Log.w(TAG, "onDone threw", t);
++            }
++        });
++    }
++
++    /** Decrypts the newest profile/avatar item into the private-dir
++     *  cache. Desktop seals it with the vault key and NO AAD (patch
++     *  108), so the plain 3-arg decrypt matches. */
++    private static void pullAndCache(Context app) throws Exception {
++        AegisIdManager idm = AegisIdManager.getInstance(app);
++        if (!idm.isSignedIn() || !idm.hasVaultKey()) return;
++        JSONObject page = idm.syncClient().rawPull(0,
++                Collections.singletonList("setting"));
++        JSONArray items = page.optJSONArray("items");
++        if (items == null) return;
++        byte[] vaultKey = idm.syncClient().vaultKey();
++        for (int i = items.length() - 1; i >= 0; i--) {
++            JSONObject row = items.optJSONObject(i);
++            if (row == null
++                    || !ITEM_KEY.equals(row.optString("item_key"))
++                    || row.optBoolean("deleted", false)) {
++                continue;
++            }
++            byte[] nonce = AegisCrypto.unb64(row.getString("nonce_b64"));
++            byte[] ciphertext =
++                    AegisCrypto.unb64(row.getString("ciphertext_b64"));
++            byte[] png = AegisCrypto.aesGcmDecrypt(
++                    vaultKey, nonce, ciphertext);
++            if (png == null || png.length == 0) continue;
++            try (FileOutputStream out =
++                    new FileOutputStream(new File(app.getFilesDir(),
++                            CACHE_FILE))) {
++                out.write(png);
++            }
++            android.util.Log.i(TAG, "avatar cached ("
++                    + png.length + " bytes)");
++            return;
++        }
++    }
++}
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+index d9f408d..8979735 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisEcosystemSettings.java
+@@ -11,6 +11,8 @@ import android.content.ActivityNotFoundException;
+ import android.content.Context;
+ import android.content.DialogInterface;
+ import android.content.Intent;
++import android.graphics.Bitmap;
++import android.graphics.drawable.BitmapDrawable;
+ import android.net.Uri;
+ import android.os.Bundle;
+ import android.text.InputType;
+@@ -35,6 +37,7 @@ import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
+ import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
+ import org.chromium.components.browser_ui.settings.EmbeddableSettingsPage;
+ import org.chromium.components.browser_ui.settings.SettingsFragment;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
+ import org.chromium.components.browser_ui.settings.SettingsUtils;
+ import org.json.JSONArray;
+ import org.json.JSONException;
+@@ -60,6 +63,14 @@ public class AegisEcosystemSettings extends ChromeBaseSettingsFragment
+     private static final String PREF_ID_SIGNOUT = "aegis_id_signout";
+     private static final String PREF_IMPORT_BOOKMARKS =
+             "aegis_import_bookmarks";
++    // AEGIS (patch 302): the account data switches (the Chrome-
++    // account toggle rows).
++    private static final String PREF_SYNC_BOOKMARKS =
++            "aegis_sync_bookmarks";
++    private static final String PREF_SYNC_READING =
++            "aegis_sync_readinglist";
++    private static final String PREF_SYNC_PASSWORDS =
++            "aegis_sync_passwords";
+ 
+     private final SettableMonotonicObservableSupplier<String> mPageTitle =
+             ObservableSuppliers.createMonotonic();
+@@ -79,7 +90,55 @@ public class AegisEcosystemSettings extends ChromeBaseSettingsFragment
+             if (preference == null) continue;
+             preference.setOnPreferenceClickListener(this);
+         }
++        bindAccountToggles();
+         refreshIdentityState();
++        // AEGIS (patch 302): pull the synced profile picture once per
++        // session; the row icon updates when it lands (initials disc
++        // until then).
++        AegisAvatar.refreshAsync(requireContext(),
++                this::refreshIdentityState);
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        // AEGIS (patch 302): the account rows (icon, summary, switch
++        // states) refresh whenever the page is shown again (after the
++        // sign-in dialog, returning from a subpage, etc.).
++        refreshIdentityState();
++    }
++
++    /** AEGIS (patch 302): binds the account data switches. Visibility
++     *  and checked state are handled in refreshIdentityState(); the
++     *  handler persists through the engine classes (the same prefs
++     *  the sign-in dialog's checkboxes and the sync engines read). */
++    private void bindAccountToggles() {
++        bindSwitchRow(PREF_SYNC_BOOKMARKS, "Bookmarks");
++        bindSwitchRow(PREF_SYNC_READING, "Reading list");
++        bindSwitchRow(PREF_SYNC_PASSWORDS, "Passwords");
++    }
++
++    private void bindSwitchRow(String key, String label) {
++        Preference raw = findPreference(key);
++        if (raw == null) return;
++        raw.setPersistent(false);
++        raw.setOnPreferenceChangeListener((preference, newValue) -> {
++            Context context = getContext();
++            if (!(newValue instanceof Boolean) || context == null) {
++                return false;
++            }
++            boolean on = (Boolean) newValue;
++            if (PREF_SYNC_BOOKMARKS.equals(key)) {
++                AegisBookmarksSync.setBookmarksEnabled(context, on);
++            } else if (PREF_SYNC_READING.equals(key)) {
++                AegisBookmarksSync.setReadingListEnabled(context, on);
++            } else {
++                AegisPasswordSync.setSyncEnabled(context, on);
++            }
++            AegisGlassUi.toast(context, label + " sync "
++                    + (on ? "on" : "off"));
++            return true;
++        });
+     }
+ 
+     @Override
+@@ -151,6 +210,26 @@ public class AegisEcosystemSettings extends ChromeBaseSettingsFragment
+         String email = mIdManager.signedInEmail();
+         if (status != null) {
+             status.setSummary(signedIn && !email.isEmpty() ? email : "Not signed in");
++            // AEGIS (patch 302): the account row carries the profile
++            // picture - the synced photo when present, an initials
++            // disc otherwise (the Chrome-account look the user asked
++            // for; the desktop side has uploaded the photo since
++            // patch 108).
++            try {
++                Context context = getContext();
++                if (context != null) {
++                    Bitmap photo = AegisAvatar.cached(context);
++                    if (photo == null) {
++                        photo = AegisAvatar.initials(context,
++                                signedIn && !email.isEmpty() ? email : "");
++                    }
++                    status.setIcon(new BitmapDrawable(
++                            context.getResources(),
++                            AegisAvatar.circle(photo)));
++                }
++            } catch (Throwable iconError) {
++                // Cosmetic only - never let the icon break the page.
++            }
+         }
+         if (devices != null) {
+             devices.setEnabled(signedIn);
+@@ -158,6 +237,35 @@ public class AegisEcosystemSettings extends ChromeBaseSettingsFragment
+         if (signOut != null) {
+             signOut.setVisible(signedIn);
+         }
++        // AEGIS (patch 302): the account data switches exist only for
++        // a signed-in session (they gate the sync engines).
++        Context context = getContext();
++        if (context != null) {
++            applySwitchState(PREF_SYNC_BOOKMARKS, signedIn,
++                    AegisBookmarksSync.isBookmarksEnabled(context));
++            applySwitchState(PREF_SYNC_READING, signedIn,
++                    AegisBookmarksSync.isReadingListEnabled(context));
++            applySwitchState(PREF_SYNC_PASSWORDS, signedIn,
++                    AegisPasswordSync.syncEnabled(context));
++            Preference category =
++                    findPreference("aegis_account_data_category");
++            if (category != null) {
++                category.setVisible(signedIn);
++            }
++        }
++    }
++
++    /** AEGIS (patch 302): visibility + checked state of one switch
++     *  row. setChecked does not fire the change listener, so the
++     *  persisted engine prefs stay the single source of truth. */
++    private void applySwitchState(String key, boolean visible,
++            boolean checked) {
++        Preference raw = findPreference(key);
++        if (raw == null) return;
++        raw.setVisible(visible);
++        if (visible && raw instanceof ChromeSwitchPreference) {
++            ((ChromeSwitchPreference) raw).setChecked(checked);
++        }
+     }
+ 
+     /**
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+index 4eea7d4..c9c8242 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasswordSync.java
+@@ -68,6 +68,11 @@ public final class AegisPasswordSync implements
+     public interface Callback { void onResult(boolean ok, String summary); }
+ 
+     private static final String PREFS = "aegis_prefs"; // patch 183 continuity
++    // AEGIS (patch 302): the account-page "Passwords and passkeys"
++    // switch. Default ON (identical behavior to before the toggle
++    // existed); OFF = every cycle is skipped - nothing is deleted,
++    // the local store and the server copy stay untouched.
++    private static final String SYNC_ENABLED_KEY = "aegis_pw_sync_enabled";
+     private static final String CURSOR_KEY = "aegis_pw_cursor";
+     private static final String VERSIONS_KEY = "aegis_pw_versions";
+     private static final String SNAPSHOT_KEY = "aegis_pw_push_snapshot";
+@@ -160,6 +165,23 @@ public final class AegisPasswordSync implements
+      * the profile is native-initialized. Starts the engine when a session
+      * survived the restart and runs an initial cycle.
+      */
++    /** AEGIS (patch 302): the account-page sync switch. */
++    public static boolean syncEnabled(Context context) {
++        try {
++            return context.getSharedPreferences(PREFS,
++                    Context.MODE_PRIVATE)
++                    .getBoolean(SYNC_ENABLED_KEY, true);
++        } catch (Throwable t) {
++            return true;
++        }
++    }
++
++    /** AEGIS (patch 302): flips the account-page sync switch. */
++    public static void setSyncEnabled(Context context, boolean on) {
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++                .edit().putBoolean(SYNC_ENABLED_KEY, on).apply();
++    }
++
+     public static void appStarted(Context context) {
+         AegisPasswordSync engine = get(context);
+         if (engine.sessionReady()) {
+@@ -392,6 +414,17 @@ public final class AegisPasswordSync implements
+             }
+             return;
+         }
++        // AEGIS (patch 302): the account-page switch stops every
++        // cycle (startup sync, the periodic tick, the store-change
++        // debounce, manual sync) without deleting anything.
++        if (!syncEnabled(mContext)) {
++            if (callback != null) {
++                mHandler.post(() -> callback.onResult(false,
++                        "Password sync is switched off in Aegis ID"));
++            }
++            noteSkip("password sync switched off");
++            return;
++        }
+         mCycleRunning = true;
+         mExecutor.execute(() -> runCycle(callback));
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java
+index ec22a7f..ac604e2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/sync/AegisSyncClient.java
+@@ -296,6 +296,24 @@ public class AegisSyncClient {
+         return http("/v1/sync/push", "POST", new JSONObject().put("items", items), true, true);
+     }
+ 
++    /** AEGIS (patch 302): raw pull - returns the server page JSON
++     *  WITHOUT the generic decrypt. The avatar item (patch 108
++     *  desktop) carries raw PNG ciphertext sealed with the vault key
++     *  and NO AAD; running it through pull() would AES-GCM-open it
++     *  with a fabricated AAD (fail) and then JSON-parse raw bytes
++     *  (fail). The caller decrypts the row it needs. */
++    public JSONObject rawPull(long cursor, List<String> types)
++            throws java.io.IOException, JSONException {
++        if (vaultKey == null) throw new IllegalStateException("not logged in");
++        StringBuilder q = new StringBuilder(
++                "/v1/sync/pull?cursor=").append(cursor);
++        if (types != null && !types.isEmpty()) {
++            q.append("&types=").append(URLEncoder.encode(
++                    String.join(",", types), StandardCharsets.UTF_8));
++        }
++        return http(q.toString(), "GET", null, true, true);
++    }
++
+     /** Pull items newer than cursor. Auto-decrypts. */
+     public PullResult pull(long cursor, List<String> types) throws java.io.IOException, JSONException {
+         if (vaultKey == null) throw new IllegalStateException("not logged in");
