@@ -1,0 +1,351 @@
+# 303 - passkey finish black hole: direct vault IO + full delivery telemetry (2027-01-01)
+#
+# r267 device evidence (APK updated 14:51:35 PKT, six minutes after the
+# build finished - the device WAS on 267): drain pickup + dialog +
+# crypto begin/done x2, then TOTAL silence - no failure toast (the 255
+# !ok toast), no finish crumb, the site promise never resolved, the
+# site stayed at "1 registered", the vault gained orphan credentials.
+# The only failure mode that produces exactly zero traces is the
+# vault.post detour: the SHARED single-thread vault executor (the
+# password sync shares it) wedging between the exclude scan and the
+# put callback - every later delivery (create AND get) then dies
+# silently behind it. Secondary hole: every safeEvaluate guard drop
+# was silent by design, so even a dropped finish left no trace.
+#
+# 1. handleCreate: vault write + finish delivery run DIRECTLY on the
+#    bridge thread (same idiom as the exclude scan's list()); the
+#    shared-executor detour is gone. "vault put threw" crumb on fail.
+# 2. handleGet: vault read likewise direct (no post() hop).
+# 3. safeEvaluate: every guard drop now leaves a throttled crumb
+#    naming the call site and the reason (no-activity / no-tab /
+#    wc-dead / loading / kill-switch / spec-changed).
+# 4. finish: "finish sent <reqId> ok=<bool>" crumb on every delivery
+#    plus "finish retry N" crumbs on the settling loop.
+# 5. vaultHoldsCredential v2: matches the credential_id column AND
+#    the legacy entry key ("pk-<id>"), raw + unpadded; crumbs the
+#    vault view once per create so the next trail shows the scan.
+# 6. startDrain: "drain skip committing" no longer kills the loop -
+#    it reschedules with a throttled crumb.
+# 7. handleDrained: per-request dispatch crumb.
+#
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index 41fc6f0..57d0ee5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -401,20 +401,38 @@ public final class AegisWebAuthnBridge {
+         if (handler == null) return;
+         handler.post(() -> {
+             try {
+-                if (sActivity == null || sActivity.isFinishing()) return;
+-                if (tab == null) return;
++                if (sActivity == null || sActivity.isFinishing()) {
++                    dropLogged(what, "no-activity");
++                    return;
++                }
++                if (tab == null) {
++                    dropLogged(what, "no-tab");
++                    return;
++                }
+                 // Patch 247/221 lesson: Tab has no isDestroyed in 156;
+                 // the WebContents guard below covers the dead-tab case.
+                 WebContents wc = tab.getWebContents();
+-                if (wc == null || wc.isDestroyed()) return;
+-                if (tab.isLoading()) return;
++                if (wc == null || wc.isDestroyed()) {
++                    dropLogged(what, "wc-dead");
++                    return;
++                }
++                if (tab.isLoading()) {
++                    dropLogged(what, "loading");
++                    return;
++                }
+                 // AEGIS (patch 299): fleet kill switch - re-checked
+                 // in the same later turn as the JNI call itself.
+-                if (AegisCrashTrap.injectionsDisabled()) return;
++                if (AegisCrashTrap.injectionsDisabled()) {
++                    dropLogged(what, "kill-switch");
++                    return;
++                }
+                 if (expectedSpec != null) {
+                     GURL url = tab.getUrl();
+                     String now = url == null ? "" : url.getSpec();
+-                    if (!now.equals(expectedSpec)) return;
++                    if (!now.equals(expectedSpec)) {
++                        dropLogged(what, "spec-changed");
++                        return;
++                    }
+                 }
+                 wc.evaluateJavaScript(js, callback);
+             } catch (Throwable t) {
+@@ -424,6 +442,25 @@ public final class AegisWebAuthnBridge {
+         });
+     }
+ 
++    /** AEGIS (patch 303): the 297 choke point dropped evaluations
++     *  silently by design ("a dropped evaluation is invisible") -
++     *  which also made the r267 device trail blind exactly where the
++     *  passkey response vanished: the finish delivery could be
++     *  dropped by any guard with zero trace. Every drop now leaves a
++     *  throttled breadcrumb naming the call site and the guard that
++     *  fired (max one per 10 s per site+reason). */
++    private static final Map<String, Long> sDropLoggedAt =
++            new HashMap<>();
++    private static void dropLogged(String what, String reason) {
++        long now = android.os.SystemClock.elapsedRealtime();
++        String key = what + "|" + reason;
++        Long at = sDropLoggedAt.get(key);
++        if (at != null && now - at < 10000) return;
++        sDropLoggedAt.put(key, now);
++        AegisCrashTrap.breadcrumb(
++                "webauthn: eval dropped " + what + " (" + reason + ")");
++    }
++
+     private static void maybeInject(@Nullable Tab tab) {
+         try {
+             // AEGIS (patch 247): Tab has no isDestroyed in 156
+@@ -531,8 +568,22 @@ public final class AegisWebAuthnBridge {
+                     // class. Skip the tick; the next
+                     // onPageLoadFinished restarts the drain.
+                     if (tab.isLoading()) {
+-                        AegisCrashTrap.breadcrumb(
+-                                "webauthn: drain skip committing");
++                        // AEGIS (patch 303): the skip used to RETURN
++                        // without re-posting - one committing tick
++                        // killed the whole drain loop, and only a
++                        // full page load could revive it. Keep the
++                        // loop alive; the crumb throttles (a slow
++                        // page can commit for seconds).
++                        long nowSk = android.os.SystemClock
++                                .elapsedRealtime();
++                        if (nowSk - sLastDrainSkipCrumbAt > 10000) {
++                            sLastDrainSkipCrumbAt = nowSk;
++                            AegisCrashTrap.breadcrumb(
++                                    "webauthn: drain skip committing");
++                        }
++                        if (sHandler != null) {
++                            sHandler.postDelayed(this, DRAIN_INTERVAL_MS);
++                        }
+                         return;
+                     }
+                     // AEGIS (patch 299): kill switch stops the tick
+@@ -602,6 +653,9 @@ public final class AegisWebAuthnBridge {
+     /** AEGIS (patch 300): throttle for the drain-parse breadcrumb. */
+     private static volatile long sLastParseCrumbAt;
+ 
++    /** AEGIS (patch 303): throttle for the drain-skip breadcrumb. */
++    private static volatile long sLastDrainSkipCrumbAt;
++
+     private static void handleDrained(
+             Tab tab, String spec, @Nullable String result) {
+         try {
+@@ -624,6 +678,12 @@ public final class AegisWebAuthnBridge {
+                 } catch (Exception e) {
+                     opts = null;
+                 }
++                // AEGIS (patch 303): the r267 trail proved drain
++                // pickup only through the dialog toast - the
++                // persisted trail needs the dispatch point itself.
++                AegisCrashTrap.breadcrumb("webauthn: dispatch "
++                        + reqId + " " + kind
++                        + (opts == null ? " bad-opts" : ""));
+                 if (opts == null) {
+                     finish(tab, reqId, false, b64u("Invalid WebAuthn"
+                             .getBytes()));
+@@ -688,18 +748,48 @@ public final class AegisWebAuthnBridge {
+                                                 .UTF_8)));
+     }
+ 
+-    /** AEGIS (patch 300): true when the local vault already holds any
+-     *  of the excluded credential ids. Runs on the drain executor
+-     *  (a plain vault file read, same idiom as the create path).
+-     *  Never throws. */
++    /** AEGIS (patch 303): the r267 device kept taking the dialog path
++     *  with the excluded credential demonstrably present in the vault
++     *  UI - legacy rows (the 11/29 credential predates the 27x schema)
++     *  can carry the id only as "pk-<id>" in the entry key, not in the
++     *  credential_id column. Match the column AND the key, raw and
++     *  unpadded. The scan crumbs its view of the vault once per create
++     *  so the next device trail shows exactly what was matched. */
++    private static String stripPad(String s) {
++        return s == null ? "" : s.replace("=", "").trim();
++    }
++
+     private static boolean vaultHoldsCredential(
+             java.util.List<String> ids) {
+         try {
+             if (sActivity == null) return false;
+             AegisPwVault vault = new AegisPwVault(sActivity);
+-            for (AegisPwVault.Entry entry : vault.list()) {
+-                if (entry != null && ids.contains(entry.credentialId)) {
+-                    return true;
++            List<AegisPwVault.Entry> all = vault.list();
++            StringBuilder seen = new StringBuilder();
++            for (AegisPwVault.Entry entry : all) {
++                if (entry == null) continue;
++                String eId = entry.credentialId == null
++                        ? "" : entry.credentialId;
++                String eKey = entry.id == null ? "" : entry.id;
++                if (seen.length() > 0) seen.append(',');
++                seen.append(eId.isEmpty() ? eKey : eId);
++            }
++            String view = seen.length() > 160
++                    ? seen.substring(0, 160) + "..." : seen.toString();
++            AegisCrashTrap.breadcrumb(
++                    "webauthn: exclude scan vault=[" + view + "]");
++            for (AegisPwVault.Entry entry : all) {
++                if (entry == null) continue;
++                String eId = entry.credentialId == null
++                        ? "" : entry.credentialId;
++                String eKey = entry.id == null ? "" : entry.id;
++                for (String want : ids) {
++                    if (want == null || want.isEmpty()) continue;
++                    if (want.equals(eId)
++                            || ("pk-" + want).equals(eKey)
++                            || stripPad(want).equals(stripPad(eId))) {
++                        return true;
++                    }
+                 }
+             }
+         } catch (Throwable t) {
+@@ -767,40 +857,56 @@ public final class AegisWebAuthnBridge {
+                                     "webauthn: crypto done " + rpId);
+                             String vaultId =
+                                     "pk-" + res.getString("credentialId");
+-                            new AegisPwVault(sActivity).post(
+-                                    vault -> vault.put(vaultId, origin,
+-                                            username,
+-                                            res.getString("credentialId"),
+-                                            res.getString("privateKey"),
+-                                            "userHandle:" + userHandle),
+-                                    (id, err) -> {
+-                                        if (err != null) {
+-                                            finish(tab, reqId, false,
+-                                                    b64u(err.getBytes()));
+-                                            return;
+-                                        }
+-                                        try {
+-                                            JSONObject response =
+-                                                    new JSONObject()
+-                                                    .put("clientDataJSON",
+-                                                            res.getString(
+-                                                            "clientDataJSON"))
+-                                                    .put("attestationObject",
+-                                                            res.getString(
+-                                                            "attestationObject"));
+-                                            finish(tab, reqId, true, b64u(
+-                                                    new JSONObject()
+-                                                    .put("id", res.getString(
+-                                                            "credentialId"))
+-                                                    .put("type", "public-key")
+-                                                    .put("response", response)
+-                                                    .toString().getBytes()));
+-                                        } catch (Throwable t) {
+-                                            finish(tab, reqId, false,
+-                                                    b64u(String.valueOf(t)
+-                                                            .getBytes()));
+-                                        }
+-                                    });
++                            String vaultId =
++                                    "pk-" + res.getString("credentialId");
++                            // AEGIS (patch 303): the r267 black hole.
++                            // The vault write detoured through the
++                            // SHARED single-thread vault executor
++                            // (vault.post) - the same queue the
++                            // password sync uses. One slow or wedged
++                            // task there postponed every passkey
++                            // delivery forever with no toast, no crumb
++                            // and no finish (exactly the r267 trail:
++                            // crypto done, then silence). put() is a
++                            // plain synchronized disk write - the
++                            // exclude scan already calls list()
++                            // directly from this thread - so do the
++                            // write here and deliver immediately.
++                            try {
++                                new AegisPwVault(sActivity).put(vaultId,
++                                        origin, username,
++                                        res.getString("credentialId"),
++                                        res.getString("privateKey"),
++                                        "userHandle:" + userHandle);
++                            } catch (Throwable vt) {
++                                AegisCrashTrap.breadcrumb(
++                                        "webauthn: vault put threw: " + vt);
++                                finish(tab, reqId, false,
++                                        b64u(String.valueOf(vt).getBytes()));
++                                return;
++                            }
++                            try {
++                                JSONObject response =
++                                        new JSONObject()
++                                        .put("clientDataJSON",
++                                                res.getString(
++                                                "clientDataJSON"))
++                                        .put("attestationObject",
++                                                res.getString(
++                                                "attestationObject"));
++                                finish(tab, reqId, true, b64u(
++                                        new JSONObject()
++                                        .put("id", res.getString(
++                                                "credentialId"))
++                                        .put("type", "public-key")
++                                        .put("response", response)
++                                        .toString().getBytes()));
++                            } catch (Throwable t) {
++                                finish(tab, reqId, false,
++                                        b64u(String.valueOf(t)
++                                                .getBytes()));
++                            }
++
+                         } catch (Throwable t) {
+                             finish(tab, reqId, false,
+                                     b64u(String.valueOf(t).getBytes()));
+@@ -822,9 +928,18 @@ public final class AegisWebAuthnBridge {
+                             allow.getJSONObject(i).optString("id"));
+                 }
+             }
+-            new AegisPwVault(sActivity).post(vault -> vault.list(),
+-                    (result, err) -> {
+-                        try {
++            // AEGIS (patch 303): read the vault directly (same
++            // thread as the exclude scan) - the shared vault
++            // executor hop behind vault.post wedged silently on
++            // r267 and strands the get path the same way as create.
++            List<AegisPwVault.Entry> result = null;
++            String err = null;
++            try {
++                result = new AegisPwVault(sActivity).list();
++            } catch (Throwable ve) {
++                err = String.valueOf(ve);
++            }
++            try {
+                             if (err != null || result == null) {
+                                 finish(tab, reqId, false, b64u((err != null
+                                         ? err : "Vault unavailable")
+@@ -915,7 +1030,6 @@ public final class AegisWebAuthnBridge {
+                             AegisCrashTrap.breadcrumb(
+                                     "webauthn getPick threw: " + t);
+                         }
+-                    });
+         } catch (Throwable t) {
+             AegisCrashTrap.breadcrumb("webauthn getOuter threw: " + t);
+         }
+@@ -996,6 +1110,8 @@ public final class AegisWebAuthnBridge {
+                     if (wc == null || wc.isDestroyed()) return;
+                     if (tab.isLoading()) {
+                         if (++tries <= 3) {
++                            AegisCrashTrap.breadcrumb(
++                                    "webauthn: finish retry " + tries);
+                             handler.postDelayed(this, 400);
+                         } else {
+                             AegisCrashTrap.breadcrumb(
+@@ -1004,6 +1120,11 @@ public final class AegisWebAuthnBridge {
+                         }
+                         return;
+                     }
++                    // AEGIS (patch 303): the r267 trail went silent
++                    // after "crypto done" - name each delivery so a
++                    // repeat report shows exactly how far it got.
++                    AegisCrashTrap.breadcrumb("webauthn: finish sent "
++                            + reqId + " ok=" + ok);
+                     // AEGIS (patch 299): the finish response routes
+                     // through the 297 choke point too - one looper
+                     // turn later, full guard set re-checked there.
