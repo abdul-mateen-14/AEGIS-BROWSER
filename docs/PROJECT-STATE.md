@@ -81,6 +81,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   跑完；若仍由 successor 续跑亦为正常路径。绿灯后设备清单不变：passkey 原生对话框、
   Aegis ID 圆形头像 + "In your Aegis Account" 三开关行、无新 aegis-crash-native-*.txt、
   Aw Snap → Diagnostics 归因计数。
+- **r267 判定（watchdog 2027-01-01）：GREEN** — run 53108450282（job 164456792672）
+  success，BUILD_DONE=1，job log 6518-6520 行确认 "Applying 300/301/302…" 全部应用
+  （302 行内 "aegis" 被 GitHub 日志脱敏为 ***）；artifacts 全套未过期（APK 140 MB zip
+  = 338 MB APK + r8-mapping + settings-inventory）；release build-156.0.8078.79-r267
+  （publish，APK 资产 338347246 B）：
+  https://github.com/abdul-mateen-14/AEGIS-BROWSER/releases/tag/build-156.0.8078.79-r267 。
+- **设备侧判定（用户 2027-01-01 14:51 装机 + Diagnostics 全文 + 15.9s 录屏）**：
+  装的是 **r264（4ccb13c）—— apply 链止于 299**（r264 job log 确认无 300/301/302），
+  即 **patch 300（passkey drain JSON unwrap，已证根因）从未上机**。录屏与 breadcrumb
+  与 pre-300 行为逐点吻合：Add passkey → 原生 "Create a passkey" 对话框 + toast
+  "WebAuthn request captured (create)" → Use this device → 对话框关闭后站点 JS 的
+  create() promise 永不 resolve（无错误、无 spinner，站点停留在 "Passkeys 1
+  registered"，仅 11/29/2026 的 wE32295cqm…）；vault（截图 "Passkey entry"）已存入
+  本地凭证（credential ID + secret）= crypto begin/done 的孤儿条目。诊断行其余全绿：
+  0 trapped/0 Aw Snap/0 tombstone/trail 2617 B 正常。**结论：非新 bug，是 r264 不含
+  300**。动作：装 r267 重测——期望站点 "Passkeys 2 registered" + 旧 passkey 登录可用；
+  vault 内孤儿条目（多次尝试产生的重复）可从 "Passkey entry" 对话框 Delete 清理；
+  同时验收 302（Aegis ID 圆形头像 + In your Aegis Account 开关行）。
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
