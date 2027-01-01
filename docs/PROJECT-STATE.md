@@ -58,7 +58,7 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-31 (read this first; older rows below are stale)
 
-**UPDATE 2027-01-01 — r266 失败根因（缺 import）+ 修复 ad62fb4 + r267 发航：**
+**UPDATE 2027-01-01 — r266 失败（缺 import）+ 修复 ad62fb4 + r267 GREEN + 设备在 r267 上 passkey 仍败 → 根因 vault.post 黑洞 → patch 303 发航 #268：**
 - **r266 = run 53010497185（head 3a6ba59，r265 的 gni 修复版）FAILED** @
   chrome_java__compile_java（ninja 17 min，689/2578）：`AegisAvatar.java` 177/179/180 行
   3x `cannot find symbol: variable AegisCrypto` + Chromium 提示 "Failed to find targets
@@ -87,18 +87,36 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   = 338 MB APK + r8-mapping + settings-inventory）；release build-156.0.8078.79-r267
   （publish，APK 资产 338347246 B）：
   https://github.com/abdul-mateen-14/AEGIS-BROWSER/releases/tag/build-156.0.8078.79-r267 。
-- **设备侧判定（用户 2027-01-01 14:51 装机 + Diagnostics 全文 + 15.9s 录屏）**：
-  装的是 **r264（4ccb13c）—— apply 链止于 299**（r264 job log 确认无 300/301/302），
-  即 **patch 300（passkey drain JSON unwrap，已证根因）从未上机**。录屏与 breadcrumb
-  与 pre-300 行为逐点吻合：Add passkey → 原生 "Create a passkey" 对话框 + toast
-  "WebAuthn request captured (create)" → Use this device → 对话框关闭后站点 JS 的
-  create() promise 永不 resolve（无错误、无 spinner，站点停留在 "Passkeys 1
-  registered"，仅 11/29/2026 的 wE32295cqm…）；vault（截图 "Passkey entry"）已存入
-  本地凭证（credential ID + secret）= crypto begin/done 的孤儿条目。诊断行其余全绿：
-  0 trapped/0 Aw Snap/0 tombstone/trail 2617 B 正常。**结论：非新 bug，是 r264 不含
-  300**。动作：装 r267 重测——期望站点 "Passkeys 2 registered" + 旧 passkey 登录可用；
-  vault 内孤儿条目（多次尝试产生的重复）可从 "Passkey entry" 对话框 Delete 清理；
-  同时验收 302（Aegis ID 圆形头像 + In your Aegis Account 开关行）。
+- **设备侧判定（更正，watchdog 2027-01-01）：设备就是 r267 —— r264 论撤回**。
+  用户更正 "every evidence i send the video and trail it is from 267" 且时间线吻合：
+  r267 完成于 09:15:15Z（14:45 PKT），设备 APK updated 14:51:35 PKT（发布 6 分钟后）。
+  因此 **patch 300 已在设备上生效而 passkey 仍未在站点注册** —— 300 修的是 drain
+  解析层（drain pickup 确实发生了：toast "WebAuthn request captured (create)" +
+  crypto begin/done ×2 @ 14:55:20/14:55:41），但结果在 crypto done 之后 **归零**：
+  无失败 toast（255 的 !ok toast 缺席）、无 finish crumb、站点 promise 永不 resolve、
+  站点停在 "Passkeys 1 registered"（11/29 的 wE32295cqm）、vault 增加孤儿条目（截图
+  Passkey entry 对话框显示 ulGUHf7pDj-…）。15.9s 录屏逐帧核实：对话框出现 → Use this
+  device → 关闭后页面死寂（无错误/无 spinner）。
+- **根因（r267 源码取证 = settings-inventory artifact 逐字节 ground truth）**：唯一
+  能产生 **零痕迹** 失败的环节是 vault.post 绕行 —— vault 写入经由 **共享单线程
+  vault executor**（密码同步共用），该队列一旦被慢/卡任务占据，之后所有 passkey
+  交付（create 与 get 的 vault 读写都在这条队上）永远静默滞留：无 toast、无 crumb、
+  无 finish，与 r267 现场逐点吻合。次级洞：297 choke point 的每次 guard 丢弃按设计
+  无痕（"invisible beats dead"），连 finish 被丢也无迹。另两处确认缺陷：
+  vaultHoldsCredential 只比对 credential_id 列（11/29 旧 schema 行可能只有
+  "pk-<id>" 键）导致 exclude 扫描漏匹配 → 走对话框路径；startDrain 的
+  "drain skip committing" 分支 return 不重排 —— 一次 committing tick 即杀死整个
+  drain 循环，只能靠整页加载复活。
+- **修复 = patch 303（commit c1e5172 "feat(303)"）**：(1) handleCreate/handleGet 的
+  vault 读写改为 bridge 线程直连（与 exclude scan 同一 idiom），彻底移出共享队列；
+  (2) safeEvaluate 每个 guard 丢弃留下限流 crumb（no-activity/no-tab/wc-dead/
+  loading/kill-switch/spec-changed）；(3) finish 每次交付 "finish sent <reqId>
+  ok=<bool>" + settling 重试 "finish retry N"；(4) exclude 扫描 v2：列+键
+  （"pk-<id>"）双匹配、raw/unpadded，并 crumb 一次 vault 视图（下次 trail 直接可见
+  vault 内容）；(5) drain skip 重排保活；(6) handleDrained 每请求 dispatch crumb。
+  验证：pre-wave inventory 树上 CI 同款链 300→301→302→303 全 3way、17/17 断言
+  （含与 r267 artifact 的逐字节 pre-image 校验）。**#268 = run 53130758320**
+  （dispatch 2027-01-01T11:16:28Z，head c1e5172）。
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
