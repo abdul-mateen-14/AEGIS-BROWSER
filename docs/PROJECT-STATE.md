@@ -117,6 +117,24 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   验证：pre-wave inventory 树上 CI 同款链 300→301→302→303 全 3way、17/17 断言
   （含与 r267 artifact 的逐字节 pre-image 校验）。**#268 = run 53130758320**
   （dispatch 2027-01-01T11:16:28Z，head c1e5172）。
+- **#268 判定（watchdog 2027-01-01）：FAILED —— 又一层 wave 编译错，patch 本体未受测**。
+  run 53130758320（job 164526513650）@ chrome_java__compile_java（ninja 12 min，683/2530）：
+  `AegisWebAuthnBridge.java:860: error: variable vaultId is already defined in method
+  handleCreate(Tab,String,String,String,JSONObject,byte[])`，恰 1 个 error（vault.post
+  黑洞修复本身没有被测到）。成因：303 的 handleCreate hunk 把 pre-image 里既有的
+  `String vaultId = "pk-" + res.getString("credentialId");` 保留为 context 行，又在
+  + 块顶部原样重声明了一遍（r265/gni、r266/import、r268/重复声明 —— 同一类别：
+  wave 补丁与已应用树的缝合处，apply 阶段全绿但 javac 不认）。
+- **修复 = commit 7f3d40c "fix(303): duplicate vaultId declaration"**：删去 + 块里的
+  重复声明两行、hunk 头 `-767,40 +857,56` → `-767,40 +857,54`；行为零变化
+  （直连 vault put + 全套交付遥测原样保留）。新增守门 **scripts/audit_303_javac_lite.py**
+  （javac-lite：对 300-303 应用后的 aegis 树逐方法花括号配对扫重复局部声明 + 重复
+  import；已验证它对旧 303 报 "duplicate local 'vaultId' lines 858 and 860"（与 javac
+  行号吻合）、对新树 AUDIT CLEAN）——防第四次往返。push 后 contents API 按 ref 校验
+  blob 一致（1314e2f2）。**#269 = run 53143143043**（dispatch 2027-01-01T13:10:48Z，
+  head 7f3d40c；手动 workflow_dispatch —— 本 workflow 只有 dispatch 触发器，push 不
+  自跑）。javac 步在 ninja ~12 min 处，届时即可判定修复是否收口；绿灯后设备验收
+  清单不变（passkey 注册、头像、开关行、Aw Snap 归因）。
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
