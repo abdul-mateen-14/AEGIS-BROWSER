@@ -58,6 +58,30 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
 
 ## 4. Lane status — LATEST LEDGER 2026-12-31 (read this first; older rows below are stale)
 
+**UPDATE 2027-01-01 — r266 失败根因（缺 import）+ 修复 ad62fb4 + r267 发航：**
+- **r266 = run 53010497185（head 3a6ba59，r265 的 gni 修复版）FAILED** @
+  chrome_java__compile_java（ninja 17 min，689/2578）：`AegisAvatar.java` 177/179/180 行
+  3x `cannot find symbol: variable AegisCrypto` + Chromium 提示 "Failed to find targets
+  for org.chromium.chrome.browser.aegis.AegisCrypto"。**r265 的 gni 注册修复本身已生效**
+  （AegisAvatar 注册位点正确、无 "missing GN deps: AegisAvatar" 报错）——这是新的一层：
+  AegisAvatar（包 `aegis`）裸引用了 `AegisCrypto`，而后者实际在子包
+  `aegis.sync`（`org.chromium.chrome.browser.aegis.sync.AegisCrypto`，gni 已注册、正常
+  编译）；同包捷径不跨子包。302 应用链（"Applying 300/301/302…"）全部成功，失败纯属
+  javac 符号解析。
+- **修复 = commit ad62fb4**："fix(302): import AegisCrypto in AegisAvatar.java" —— 仅加
+  一行 import（置于 org.chromium 块内、紧随 annotations，与已验证的 AegisIdManager.java
+  头部逐字节同款）；300/301 与上一 commit 字节一致（生成器确定性）。验证：
+  (1) pre-wave inventory 树上 CI 同款 apply 链重放 9/9 PASS；
+  (2) 新增 whole-wave import 审计（6 个 java 文件，对每个裸 `Aegis*` 标识符核对同包/
+  import/全限定名，0 未解析）——防第三次往返；
+  (3) push 后用 contents API 按 ref 校验 blob 与本地逐字节一致（避开 raw CDN 缓存假象）。
+- **r267 = run 53108450282**（dispatch 2027-01-01T07:42:45Z，head ad62fb4，inputs
+  156.0.8078.79 / chrome_public_apk）。r266 死后已 bank（"The build tree was banked"），
+  本次相对 banked 树仅 java 文件内容变化（无 res-xml），bank 应可复用，单窗口大概率
+  跑完；若仍由 successor 续跑亦为正常路径。绿灯后设备清单不变：passkey 原生对话框、
+  Aegis ID 圆形头像 + "In your Aegis Account" 三开关行、无新 aegis-crash-native-*.txt、
+  Aw Snap → Diagnostics 归因计数。
+
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
   (a) Diagnostics 措辞 + Memory/Logcat 行 = 设备确在 r262（296 已装）；trap 已 arm（"armed
