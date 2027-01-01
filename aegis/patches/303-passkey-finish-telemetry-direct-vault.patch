@@ -207,7 +207,7 @@ index 41fc6f0..57d0ee5 100644
                  }
              }
          } catch (Throwable t) {
-@@ -767,40 +857,56 @@ public final class AegisWebAuthnBridge {
+@@ -767,40 +857,54 @@ public final class AegisWebAuthnBridge {
                                      "webauthn: crypto done " + rpId);
                              String vaultId =
                                      "pk-" + res.getString("credentialId");
@@ -245,8 +245,6 @@ index 41fc6f0..57d0ee5 100644
 -                                                            .getBytes()));
 -                                        }
 -                                    });
-+                            String vaultId =
-+                                    "pk-" + res.getString("credentialId");
 +                            // AEGIS (patch 303): the r267 black hole.
 +                            // The vault write detoured through the
 +                            // SHARED single-thread vault executor
