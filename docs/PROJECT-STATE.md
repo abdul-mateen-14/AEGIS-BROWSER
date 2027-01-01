@@ -135,6 +135,21 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   head 7f3d40c；手动 workflow_dispatch —— 本 workflow 只有 dispatch 触发器，push 不
   自跑）。javac 步在 ninja ~12 min 处，届时即可判定修复是否收口；绿灯后设备验收
   清单不变（passkey 注册、头像、开关行、Aw Snap 归因）。
+- **r269 判定（watchdog 2027-01-02）：GREEN —— 单窗口收口，bank 复用成功**。
+  run 53143143043（单 job）success，13:10:48Z → 14:16:04Z（65 min，java-only delta
+  相对 banked 树零 C++ 重编）；BUILD_DONE=1，"Applying 300/301/302/303…" 全过
+  （303 javac 干净 —— 重复 vaultId 修复收口）；artifacts 全套 live（APK zip 140 MB
+  + r8-mapping 13 MB + settings-inventory 8 MB，retention 60 天）；release
+  build-156.0.8078.79-r269（watchdog 已 publish，APK 资产 338,346,402 B）：
+  https://github.com/abdul-mateen-14/AEGIS-BROWSER/releases/tag/build-156.0.8078.79-r269 。
+  **设备验收清单（r269）**：(1) passkey —— aegis-id.pages.dev "Add passkey"：预期
+  EITHER vault 已持有被 exclude 凭证 → toast "Passkey request failed: The
+  authenticator already contains a credential excluded by this request"（规格正确
+  行为，portal 有 sign-in 回退）OR 成功注册到 "Passkeys: 2 registered"；另测
+  wE32295cqm 老凭证 sign-in；(2) 无论成败发 Diagnostics dump —— 303 新增的
+  dispatch / finish sent / eval dropped / exclude scan vault=[...] crumbs 会把
+  剩余卡点定位到具体 stage；(3) 302 头像 + In your Aegis Account 开关行；
+  (4) 301 Aw Snap → Diagnostics 归因计数。
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
