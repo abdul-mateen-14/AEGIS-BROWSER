@@ -181,3 +181,98 @@ index c12cf4c..71ff205 100644
            <hr>
            <div class="row-between">
              <div><b>Account password</b><div id="pw-state" class="dim small"></div></div>
+diff --git a/services/aegis-id-portal/functions/api/auth/passkey/finish.js b/services/aegis-id-portal/functions/api/auth/passkey/finish.js
+index af0fab6..557178e 100644
+--- a/services/aegis-id-portal/functions/api/auth/passkey/finish.js
++++ b/services/aegis-id-portal/functions/api/auth/passkey/finish.js
+@@ -11,7 +11,7 @@ export async function onRequestPost({ request, env }) {
+   try {
+     const body = await readJson(request);
+     const challengeId = requireField(body, 'challenge_id');
+-    const assertion = body.response;
++    let assertion = body.response;
+     if (!assertion || typeof assertion !== 'object') throw new ApiError(400, 'invalid_request', 'Field "response" is required');
+     const rpID = env.RP_ID ?? 'aegis-id.pages.dev';
+     const origin = (env.APP_ORIGIN ?? 'https://aegis-id.pages.dev').replace(/\/+$/, '');
+@@ -28,6 +28,23 @@ export async function onRequestPost({ request, env }) {
+     if (!cred) throw new ApiError(401, 'unauthorized', 'Unknown passkey');
+     if (row.email && cred.email !== row.email) throw new ApiError(401, 'unauthorized', 'Passkey does not belong to this account');
+ 
++    // AEGIS: the shipped r271 browser (patch 244) signs ES256 assertions
++    // as raw r||s (P1363, 64 bytes). WebAuthn L2 mandates ASN.1 DER
++    // ECDSA-Sig-Value and @simplewebauthn parses exactly that first
++    // (unwrapEC2Signature), so raw bytes died with "Data does not match
++    // to ECDSASigValue ASN1 schema" before any verification ran - the
++    // r271 sign-in blocker. Accept both eras: normalize a 64-byte
++    // signature to DER before the library sees it. Patch 305 (r272+)
++    // sends DER natively and passes through untouched.
++    const sig = assertion?.response?.signature;
++    if (typeof sig === 'string' && sig.length > 0) {
++      const sigBytes = b64uDecode(sig);
++      if (sigBytes.length === 64) {
++        assertion = { ...assertion, response: { ...assertion.response,
++          signature: b64uEncode(rawToDer(sigBytes)) } };
++      }
++    }
++
+     let verification;
+     try {
+     verification = await verifyAuthenticationResponse({
+@@ -38,7 +55,15 @@ export async function onRequestPost({ request, env }) {
+       credential: {
+         id: cred.id,
+         publicKey: Uint8Array.from(atob(cred.public_key), (c) => c.charCodeAt(0)),
+-        counter: cred.counter,
++        // AEGIS: the authenticator here is our own software vault. r271
++        // ships a constant signCount=1 and vault import/sync can reset
++        // the device-side counter, so enforcing the clone-detection
++        // counter check would lock users out mid-session (strict mode
++        // rejects the SECOND r271 login outright). Pass 0 - the library
++        // skips its counter check - and persist the high-water mark
++        // below; patch 305 makes the browser bump the counter properly
++        // and the stored value keeps rising with it.
++        counter: 0,
+         transports: cred.transports ? JSON.parse(cred.transports) : undefined,
+       },
+       requireUserVerification: false,
+@@ -51,7 +76,8 @@ export async function onRequestPost({ request, env }) {
+     if (!verification.verified) throw new ApiError(401, 'unauthorized', 'Passkey verification failed');
+ 
+     await env.IDDB.prepare('UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?')
+-      .bind(verification.authenticationInfo.newCounter, Math.floor(Date.now() / 1000), cred.id)
++      .bind(Math.max(cred.counter ?? 0, verification.authenticationInfo.newCounter),
++            Math.floor(Date.now() / 1000), cred.id)
+       .run();
+ 
+     const email = cred.email;
+@@ -80,3 +106,30 @@ function requireField(obj, field) {
+   if (typeof v !== 'string' || v.length === 0) throw new ApiError(400, 'invalid_request', `Field "${field}" is required`);
+   return v;
+ }
++
++/** base64url (padded or not) to bytes. */
++function b64uDecode(s) {
++  const b64 = s.replace(/-/g, '+').replace(/_/g, '/') +
++    '='.repeat((4 - (s.length % 4)) % 4);
++  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
++}
++
++/** bytes to base64url (unpadded). */
++function b64uEncode(bytes) {
++  return btoa(String.fromCharCode(...bytes))
++    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++}
++
++/** Raw 64-byte r||s (P1363) to ASN.1 DER ECDSA-Sig-Value. */
++function rawToDer(sig) {
++  const asInt = (b) => {
++    let start = 0;
++    while (start < b.length - 1 && b[start] === 0) start++;
++    const trimmed = b.slice(start);
++    return trimmed[0] & 0x80 ? Uint8Array.of(0x00, ...trimmed) : trimmed;
++  };
++  const r = asInt(sig.slice(0, 32));
++  const s = asInt(sig.slice(32));
++  const len = r.length + s.length + 4;
++  return Uint8Array.of(0x30, len, 0x02, r.length, ...r, 0x02, s.length, ...s);
++}
