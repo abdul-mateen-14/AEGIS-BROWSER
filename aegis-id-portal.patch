@@ -276,3 +276,86 @@ index af0fab6..557178e 100644
 +  const len = r.length + s.length + 4;
 +  return Uint8Array.of(0x30, len, 0x02, r.length, ...r, 0x02, s.length, ...s);
 +}
+diff --git a/services/aegis-id-portal/public/app.js b/services/aegis-id-portal/public/app.js
+index 4be8d56..fcef14a 100644
+--- a/services/aegis-id-portal/public/app.js
++++ b/services/aegis-id-portal/public/app.js
+@@ -171,6 +171,41 @@ $('form-up').addEventListener('submit', async (e) => {
+ 
+ /* ── passkey sign-in ────────────────────────────── */
+ 
++// AEGIS (patch 306 portal wave): no passkey request may hang forever.
++// The r272-era device video froze the portal at "Follow the browser
++// prompt…" with no dialog and no error — the browser-side promise
++// never settled. Whatever the cause (an old APK, a disarmed bridge, a
++// dropped bridge delivery), the page now gives up at 45 s with an
++// actionable message instead of an eternal wait. The Aegis UA is
++// stock Chrome, so the message is phrased for Aegis directly (the
++// portal is the Aegis ID hub; other browsers just see a sane error).
++function webauthnTimeout(promise, ms = 45000) {
++  let t;
++  const killer = new Promise((_, reject) => {
++    t = setTimeout(() => reject(new DOMException(
++      'No response from the browser passkey prompt. In Aegis: open'
++      + ' Settings → Passwords & passkeys, make sure passkey support'
++      + ' is on, then retry.',
++      'NotAllowedError')), ms);
++  });
++  return Promise.race([promise, killer]).finally(() => clearTimeout(t));
++}
++
++// AEGIS (patch 306 portal wave): the browser-side rejection carries a
++// reason ("Cancelled", "No passkey for rpId on this device", …). Pass
++// real reasons through; only blanket the empty/generic ones, pointing
++// the user at the Aegis passkey switch.
++function notAllowedMessage(err) {
++  const raw = String((err && err.message) || '');
++  if (/^No response from the browser/.test(raw)) return raw;
++  if (!raw || /^(Cancelled|Dialog failed|Browser busy)$/.test(raw)) {
++    return 'Passkey cancelled or not available. If nothing happened,'
++      + ' open Aegis Settings → Passwords & passkeys and check passkey'
++      + ' support.';
++  }
++  return raw;
++}
++
+ $('passkey-btn').addEventListener('click', async () => {
+   clearAuthMsgs();
+   const btn = $('passkey-btn');
+@@ -181,7 +216,8 @@ $('passkey-btn').addEventListener('click', async () => {
+     const { options, challenge_id } = await api('/api/auth/passkey/start', { body: { email: email || null } });
+     if (!options || !challenge_id) throw new Error('Sign-in service did not return a challenge.');
+     authStatus('Follow the browser prompt to use your passkey…');
+-    const assertion = await navigator.credentials.get({ publicKey: toRequestOptions(options) });
++    const assertion = await webauthnTimeout(
++      navigator.credentials.get({ publicKey: toRequestOptions(options) }));
+     authStatus('Verifying with the server…');
+     const r = await api('/api/auth/passkey/finish', { body: { challenge_id, response: serializeAssertion(assertion) } });
+     if (!r || !r.ok) throw new Error(r?.error?.message ?? 'Passkey sign-in failed');
+@@ -189,7 +225,7 @@ $('passkey-btn').addEventListener('click', async () => {
+     showDash();
+   } catch (err) {
+     hide($('auth-status'));
+-    authError(err.name === 'NotAllowedError' ? 'Passkey cancelled or not available.' : err.message);
++    authError(err.name === 'NotAllowedError' ? notAllowedMessage(err) : err.message);
+   } finally {
+     btn.disabled = false;
+   }
+@@ -392,14 +428,15 @@ $('pk-add').addEventListener('click', async () => {
+     const { options, challenge_id } = await api('/api/passkeys/register-start', { method: 'POST' });
+     if (!options || !challenge_id) throw new Error('Registration service did not return a challenge.');
+     pkNote('Follow the browser prompt — create or confirm your passkey…');
+-    const attestation = await navigator.credentials.create({ publicKey: toCreationOptions(options) });
++    const attestation = await webauthnTimeout(
++      navigator.credentials.create({ publicKey: toCreationOptions(options) }));
+     pkNote('Verifying with the server…');
+     const r = await api('/api/passkeys/register-finish', { method: 'POST', body: { challenge_id, response: serializeCreation(attestation) } });
+     if (!r || !r.ok) throw new Error(r?.error?.message ?? 'Registration failed — the server rejected the passkey.');
+     pkNote('Passkey registered to your Aegis ID.');
+     refreshPasskeys();
+   } catch (err) {
+-    pkNote(err.name === 'NotAllowedError' ? 'Passkey cancelled.' : `Could not register: ${err.message}`, true);
++    pkNote(err.name === 'NotAllowedError' ? notAllowedMessage(err) : `Could not register: ${err.message}`, true);
+   } finally {
+     btn.disabled = false;
+   }
