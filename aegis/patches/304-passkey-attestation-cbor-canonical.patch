@@ -1,0 +1,114 @@
+# 304 - passkey attestation CBOR was not CBOR (2027-01-02)
+#
+# r269 device evidence closed the loop: the browser pipeline delivered the
+# credential to the page (trail: dispatch r1 create -> exclude scan -> crypto
+# begin/done -> finish sent r1 ok=true, twice), the portal POSTed
+# register-finish, and @simplewebauthn threw "Map is not supported or well
+# formed". Reproduced byte-for-byte: the polyfill payload is fine (rawId +
+# ArrayBuffers, base64url fields, challenge and origin round-trip exactly) -
+# the attestation OBJECT is malformed CBOR. cborAttestationNone writes
+# 0xA0 (the empty attStmt map) without its "attStmt" string key, and the
+# 0x68 before "authData" was fine but 244's 0x68-before-attStmt would have
+# swallowed the map byte as an 8th text char - net effect either way: the
+# attStmt map decodes as a map KEY / the map runs out of input, and
+# conforming parsers (tiny-cbor, @simplewebauthn) reject EVERY Aegis
+# self-attestation ever produced. The in-JVM self-test could not catch it:
+# it verified the assertion, never the attObj. Node isolation vs
+# @simplewebauthn 13.3.3: as-shipped layout -> the exact device error;
+# canonical layout -> VERIFIED=true with zero server changes.
+#
+# Fix: emit the canonical map {fmt:"none", attStmt:{}, authData:bstr}
+# (30-byte header) and byte-assert it in webauthnSelfTest.
+#
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -248,28 +248,44 @@
+ 
+     /**
+      * CBOR map {fmt:"none", attStmt:{}, authData:bstr} (len < 256).
+-     * Header is 22 bytes, counted pair by pair: 0xA3 map(3) | 0x63
+-     * "fmt" | 0x64 "none" | 0xA0 map(0) | 0x68 "authData" | 0x58 len.
+-     * Patch 244 sized the buffer 21 and the final authData copy
+-     * overflowed by one byte - caught on-device by webauthnSelfTest
+-     * ("last destination index 186 out of bounds for byte[185]") and
+-     * reproduced on the JVM harness before this fix.
++     * AEGIS (patch 304): canonical CBOR at last. The 244/245 header
++     * (22 bytes) omitted the "attStmt" KEY string, so the empty
++     * attStmt map itself decoded as a map key and every conforming
++     * CBOR parser rejected the attestation ("Map is not supported or
++     * well formed") - passkeys never registered against any
++     * @simplewebauthn relying party. Canonical header, 30 bytes:
++     * A3 | 63 "fmt" | 64 "none" | 67 "attStmt" | A0 | 68 "authData" |
++     * 58 len. The prefix is byte-asserted by webauthnSelfTest via
++     * attestationHeader().
+      */
+     private static byte[] cborAttestationNone(byte[] authData) {
+-        byte[] out = new byte[22 + authData.length];
++        byte[] out = new byte[30 + authData.length];
++        System.arraycopy(attestationHeader(authData.length), 0, out, 0, 30);
++        System.arraycopy(authData, 0, out, 30, authData.length);
++        return out;
++    }
++
++    /** AEGIS (patch 304): the canonical 30-byte attObj header for an
++     *  authData of the given length - single source of truth for both
++     *  the builder and the self-test assertion. 0x67 "attStmt" (the
++     *  name is SEVEN chars; 0x68 would swallow the next byte as an
++     *  8th text char, which is exactly the 244/245 malformation). */
++    private static byte[] attestationHeader(int authDataLen) {
++        byte[] h = new byte[30];
+         int o = 0;
+-        out[o++] = (byte) 0xA3;              // map(3)
+-        out[o++] = 0x63;                     // "fmt"
+-        System.arraycopy(utf8("fmt"), 0, out, o, 3); o += 3;
+-        out[o++] = 0x64;                     // "none"
+-        System.arraycopy(utf8("none"), 0, out, o, 4); o += 4;
+-        out[o++] = (byte) 0xA0;              // attStmt: map(0)
+-        out[o++] = 0x68;                     // "authData"
+-        System.arraycopy(utf8("authData"), 0, out, o, 8); o += 8;
+-        out[o++] = (byte) 0x58;              // bstr, one length byte
+-        out[o++] = (byte) authData.length;
+-        System.arraycopy(authData, 0, out, o, authData.length);
+-        return out;
++        h[o++] = (byte) 0xA3;                // map(3)
++        h[o++] = 0x63;                       // "fmt"
++        System.arraycopy(utf8("fmt"), 0, h, o, 3); o += 3;
++        h[o++] = 0x64;                       // "none"
++        System.arraycopy(utf8("none"), 0, h, o, 4); o += 4;
++        h[o++] = 0x67;                       // "attStmt"
++        System.arraycopy(utf8("attStmt"), 0, h, o, 7); o += 7;
++        h[o++] = (byte) 0xA0;                // attStmt: map(0)
++        h[o++] = 0x68;                       // "authData"
++        System.arraycopy(utf8("authData"), 0, h, o, 8); o += 8;
++        h[o++] = (byte) 0x58;                // bstr, one length byte
++        h[o] = (byte) authDataLen;
++        return h;
+     }
+ 
+     /**
+@@ -284,6 +300,25 @@
+             new java.security.SecureRandom().nextBytes(challenge);
+             org.json.JSONObject created = makeCredential(
+                     "am.infy.uk", "https://am.infy.uk", challenge);
++            // AEGIS (patch 304): the r269 device trail ended with the RP
++            // rejecting every registration ("Map is not supported or well
++            // formed"): the attObj header must be canonical CBOR - 0x67
++            // "attStmt" (seven chars) before the empty attStmt map, else
++            // the attStmt map itself becomes a map KEY and conforming
++            // parsers (tiny-cbor/@simplewebauthn) throw. Byte-assert the
++            // header so this class of bug cannot pass the self-test again
++            // (244/245 proved only that the assertion verifies - never
++            // that the attObj parses).
++            byte[] attObj = b64decode(
++                    created.getString("attestationObject"));
++            byte[] createdAuthData = b64decode(
++                    created.getString("authData"));
++            if (!java.util.Arrays.equals(
++                    java.util.Arrays.copyOfRange(attObj, 0, 30),
++                    attestationHeader(createdAuthData.length))
++                    || attObj.length != 30 + createdAuthData.length) {
++                return "stage attObj: header not canonical CBOR";
++            }
+             org.json.JSONObject assertion = getAssertion("am.infy.uk",
+                     "https://am.infy.uk", challenge,
+                     created.getString("credentialId"),
