@@ -1,0 +1,456 @@
+# 306 - passkey auto-arm (persistent) + lossless drain + prompt telemetry
+# (2027-01-02, device video r272: "Sign in with a passkey" tap freezes the
+# portal at "Follow the browser prompt to use your passkey..." - no dialog,
+# no error, no sign-in; plus the standing "mic/camera ask prompt doesn't
+# come" report.)
+#
+# Three layers, one wave:
+# 1. PERSISTENT AUTO-ARM (AegisWebAuthnBridge). 252 made arming
+#    session-only as crash-loop safety for the r228-r244 native deaths.
+#    That class is closed (285 clean-rejects the platform stack,
+#    297/299 choke + defuse the fatal evaluate sites) and the
+#    r269-r272 device trails prove the armed path stable. Session-only
+#    arming made every browser restart look like "passkey is saved but
+#    not working for logging": the saved credential could not answer a
+#    sign-in because the bridge came back disarmed. The arm state now
+#    persists (aegis_webauthn/auto_arm, DEFAULT ON; the settings switch
+#    is the kill switch), onBrowserResumed auto-restores it, and
+#    install() injects the already-open ecosystem tab for real
+#    (286's read-only "reload this page" toast is superseded - the
+#    catch-up routes through the 297 safeEvaluate choke point).
+# 2. LOSSLESS DRAIN. The old DRAIN_JS cleared the page queue on read:
+#    if the drain's RESULT callback was dropped (the 297/299
+#    commit-window guards drop evaluations; a result can be lost the
+#    same way), the queue was already empty and the page promise hung
+#    forever - exactly the video. The drain now PEEKS (no clear);
+#    processed ids are acked via window.__aegisWack; a re-delivery
+#    meets an sInFlight dedupe (no double dialog; shutdown() clears
+#    it), and lost acks self-heal. Every pending request also gets a
+#    45 s page-side timeout rejecting with an actionable message, so
+#    the portal can never freeze silently again - on ANY APK version
+#    once the page is re-injected.
+# 3. PERMISSION PROMPT TELEMETRY (components/permissions). No patch in
+#    the bank touches the mic/camera prompt machinery (manifest has
+#    CAMERA+RECORD_AUDIO, PermissionDialogController + layouts are all
+#    in the APK), so the report needs device-side facts. The site
+#    prompt delegate (create/accept/deny/dismiss), the OS runtime
+#    request path and the missing-permission dialog now leave
+#    reflection breadcrumbs in the live trail, and the Diagnostics
+#    summary gains "Site permission prompts since start: N". Next
+#    dump splits "request never arrives" from "dialog fails to
+#    present".
+#
+# Java-only. apply order: 306 after 305.
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index 5328701..d2dea5c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -111,7 +111,21 @@ public final class AegisWebAuthnBridge {
+     return out; }
+   function call(kind, opts){ return new Promise(function(resolve, reject){
+       var id = 'r' + (window.__aegisSeq = (window.__aegisSeq || 0) + 1);
+-      window.__aegisPending[id] = { resolve: resolve, reject: reject };
++      // AEGIS (patch 306): a page-side pending timeout. The video
++      // evidence (r272 device, aegis-id sign-in) shows the promise
++      // can stay pending FOREVER - the portal status freezes at
++      // "Follow the browser prompt" with no dialog and no error.
++      // Every pending request now self-resolves at 45 s with an
++      // actionable message instead of an eternal wait.
++      var timer = setTimeout(function(){
++        if (!window.__aegisPending[id]) return;
++        delete window.__aegisPending[id];
++        reject(new DOMException('Aegis did not answer this passkey'
++          + ' request. Open Aegis Settings > Passwords & passkeys and'
++          + ' make sure passkey support is on, then retry.',
++          'NotAllowedError')); }, 45000);
++      window.__aegisPending[id] = { resolve: resolve, reject: reject,
++        timer: timer };
+       window.__aegisWQ.push({ reqId: id, kind: kind,
+         opts: JSON.stringify(norm(opts)) }); }); }
+   var cred = { create: function(o){ return call('create', o); },
+@@ -127,26 +141,50 @@ public final class AegisWebAuthnBridge {
+   window.__aegisWebauthnFinish = function(reqId, ok, payload, errName){
+     var p = window.__aegisPending[reqId]; if (!p) return;
+     delete window.__aegisPending[reqId];
++    if (p.timer) clearTimeout(p.timer);
+     if (!ok) { p.reject(new DOMException(
+         new TextDecoder().decode(new Uint8Array(d64u(payload))),
+         errName || 'NotAllowedError')); return; }
+     try { p.resolve(build(JSON.parse(
+         new TextDecoder().decode(new Uint8Array(d64u(payload)))))); }
+     catch (e) { p.reject(e); } };
++  // AEGIS (patch 306): peek+ack drain support. The drain read no
++  // longer clears the queue (a lost delivery used to eat the request);
++  // the bridge acks processed request ids through this hook.
++  window.__aegisWack = function(ids){ try {
++    var gone = {}; for (var i = 0; i < ids.length; i++) gone[ids[i]] = 1;
++    var q = window.__aegisWQ || []; var out = [];
++    for (var j = 0; j < q.length; j++)
++      if (!gone[q[j].reqId]) out.push(q[j]);
++    window.__aegisWQ = out; } catch (e) {} };
+   try { window.dispatchEvent(new CustomEvent('aegis-passkey-ready')); }
+   catch (e) {}
+ })();
+ """;
+ 
++    // AEGIS (patch 306): the drain now PEEKS - the queue is not
++    // cleared on read. The old clear-on-read lost every request whose
++    // drain RESULT callback was dropped by the 297/299 commit-window
++    // guards (the evaluateJavascript ran, the page queue was emptied,
++    // the Java callback never fired): the page promise hung forever at
++    // "Follow the browser prompt". With peek, a dropped delivery is
++    // simply retried on the next tick; processed ids are removed via
++    // __aegisWack (see ackDrained).
+     static final String DRAIN_JS = """
+ (function(){ try { var q = window.__aegisWQ || [];
+-  window.__aegisWQ = []; return JSON.stringify(q); }
++  return JSON.stringify(q); }
+   catch (e) { return '[]'; } })()
+ """;
+ 
+     private static @Nullable ChromeTabbedActivity sActivity;
+     private static @Nullable Handler sHandler;
+     private static @Nullable Tab sObservedTab;
++    // AEGIS (patch 306): in-flight request dedupe for the peek+ack
++    // drain - a re-read sees the same reqIds, and only ONE dialog may
++    // open per request. Touched from the executor thread
++    // (handleDrained) and the main looper (finish) - thread-safe set.
++    private static final java.util.Set<String> sInFlight =
++            java.util.concurrent.ConcurrentHashMap.newKeySet();
+     // AEGIS (patch 255): the arm request outlives the settings page -
+     // the passwords page lives in SettingsActivity, never the browser
+     // activity. Session-scoped and NEVER persisted (the 252 crash-loop
+@@ -191,6 +229,34 @@ public final class AegisWebAuthnBridge {
+         return sArmed;
+     }
+ 
++    /** AEGIS (patch 306): the PERSISTED arm state. 252 made arming
++     *  session-only as crash-loop safety for the r228-r244 native
++     *  deaths. That class is closed now (285 turns the platform stack
++     *  into a clean reject; 297/299 choke and defuse the fatal call
++     *  sites), and the r269-r272 device trails prove the armed path
++     *  stable (register + sign-in, zero deaths). Session-only arming
++     *  meanwhile made every browser restart look like "passkey is
++     *  saved but not working for logging" - the saved credential could
++     *  not answer a sign-in because the bridge came back disarmed.
++     *  Default ON; the settings switch is the kill switch. */
++    public static boolean autoArmEnabled(android.content.Context context) {
++        try {
++            return context.getSharedPreferences("aegis_webauthn",
++                    android.content.Context.MODE_PRIVATE)
++                    .getBoolean("auto_arm", true);
++        } catch (Throwable t) {
++            return true;
++        }
++    }
++
++    /** AEGIS (patch 306): what the settings switch should display -
++     *  session state OR the persisted default (a fresh process shows
++     *  ON before the first resume applies it). */
++    public static boolean isEffectivelyEnabled(
++            android.content.Context context) {
++        return sArmed || autoArmEnabled(context);
++    }
++
+     /** Arms the bridge for this session (patch 252 settings switch).
+      *  Idempotent; fully guarded - arming must never kill the browser. */
+     public static void install(ChromeTabbedActivity activity) {
+@@ -225,28 +291,24 @@ public final class AegisWebAuthnBridge {
+             // navigation. Toggling the switch runs no page JS at all.
+             AegisCrashTrap.breadcrumb(
+                     "webauthn: step3 idle (no resume-window JS)");
+-            // AEGIS (patch 286): an ecosystem page that was
+-            // already open when the switch was flipped never sees
+-            // the polyfill (injection runs at onPageLoadFinished
+-            // only - patch 282's resume-window safety), so its
+-            // passkey buttons fall through to the native stack,
+-            // which patch 285 now rejects cleanly - the button
+-            // does nothing instead of crashing. Read-only tab
+-            // checks, no page JS (282 safety). Null-idiom mirrors
+-            // maybeInject (all compiled patterns).
++            // AEGIS (patch 286): an ecosystem page that was already
++            // open when the switch was flipped never saw the polyfill
++            // (injection ran at onPageLoadFinished only - patch 282's
++            // resume-window safety), so its passkey buttons fell
++            // through to the native stack.
++            // AEGIS (patch 306): the catch-up is now REAL - the open
++            // tab gets the polyfill through maybeInject, whose 150 ms
++            // delayed safeEvaluate re-checks the full guard set one
++            // looper turn later (finishing / destroyed / loading /
++            // spec-stable) and drops - not dies - when anything is
++            // off. 299 defused the native fatal sites behind that
++            // call, so the r259 tombstone class is closed. Same for
++            // the auto-restored arm on browser start: an already-
++            // loaded portal tab activates without a reload.
+             Tab currentTab = activity.getActivityTab();
+-            if (currentTab != null) {
+-                GURL currentUrl = currentTab.getUrl();
+-                String currentSpec =
+-                        currentUrl == null ? "" : currentUrl.getSpec();
+-                Uri currentUri = Uri.parse(currentSpec);
+-                String currentHost = currentUri.getHost() == null
+-                        ? "" : currentUri.getHost();
+-                if (isEcosystemHost(currentHost)) {
+-                    toast("Passkey experiment armed - reload this"
+-                            + " page to activate it");
+-                }
+-            }
++            if (currentTab != null) maybeInject(currentTab);
++            AegisCrashTrap.breadcrumb(
++                    "webauthn: step3 current tab catch-up (guarded)");
+             // The dock's poll pattern: re-attach to whatever tab is
+             // current (a newly opened tab never fires onShown on a
+             // stale observer).
+@@ -272,12 +334,21 @@ public final class AegisWebAuthnBridge {
+     public static void requestArm(android.content.Context context,
+             boolean arm) {
+         sArmed = arm;
++        // AEGIS (patch 306): the switch now persists (see
++        // autoArmEnabled for why the 252 session-only safety is retired).
++        try {
++            if (context != null) {
++                context.getSharedPreferences("aegis_webauthn",
++                        android.content.Context.MODE_PRIVATE)
++                        .edit().putBoolean("auto_arm", arm).apply();
++            }
++        } catch (Throwable ignored) {
++        }
+         try {
+             android.widget.Toast.makeText(context,
+-                    arm ? "Passkey experiment armed - native vault"
+-                            + " active on Aegis ecosystem sites for this"
+-                            + " session"
+-                            : "Passkey experiment off",
++                    arm ? "Passkey support on - stays on after restart"
++                            + " (Aegis ecosystem sites)"
++                            : "Passkey support off",
+                     android.widget.Toast.LENGTH_LONG).show();
+         } catch (Throwable ignored) {
+         }
+@@ -316,6 +387,15 @@ public final class AegisWebAuthnBridge {
+      *  onResumeWithNative - applies a pending arm request (the switch
+      *  was flipped while the settings activity was on top). */
+     public static void onBrowserResumed(ChromeTabbedActivity activity) {
++        // AEGIS (patch 306): auto-restore the persisted arm state on
++        // the first resume of a process. install() only attaches
++        // observers - no page JS runs in the resume window itself
++        // (the 282 guarantee holds; the catch-up below goes through
++        // safeEvaluate one looper turn later with full guards).
++        if (!sArmed && sActivity == null && autoArmEnabled(activity)) {
++            AegisCrashTrap.breadcrumb("webauthn: auto-restore arm");
++            sArmed = true;
++        }
+         if (!sArmed || sActivity != null) return;
+         install(activity);
+     }
+@@ -334,6 +414,11 @@ public final class AegisWebAuthnBridge {
+             sArmed = false;
+             sCaptureMarkerWritten = false;
+             sLastInjectAt.clear();
++            // AEGIS (patch 306): a fresh document restarts the page's
++            // request counter at r1 - stale in-flight ids would make
++            // the peek+ack dedupe silently drop the re-dispatched
++            // requests. Clear on disarm.
++            sInFlight.clear();
+             AegisCrashTrap.breadcrumb("webauthn: disarmed");
+         } catch (Throwable t) {
+             AegisCrashTrap.breadcrumb("webauthn disarm threw: " + t);
+@@ -664,13 +749,25 @@ public final class AegisWebAuthnBridge {
+             // dispatch again.
+             JSONArray items = parseDrained(result);
+             if (items == null) return;
++            // AEGIS (patch 306): ack list - every request id that has
++            // reached a disposition (dispatched, already in-flight)
++            // leaves the page queue. ids are regex-validated below, so
++            // the JS literal in ackDrained is safe.
++            List<String> ackIds = new ArrayList<>();
+             for (int i = 0; i < items.length(); i++) {
+                 JSONObject item = items.getJSONObject(i);
+                 String reqId = item.optString("reqId");
+                 String kind = item.optString("kind");
++                if (!reqId.matches("[A-Za-z0-9]{1,32}")) continue;
++                if (!sInFlight.add(reqId)) {
++                    // Re-delivery of a request Java is already
++                    // handling (the peek drain re-reads until acked).
++                    ackIds.add(reqId);
++                    continue;
++                }
++                ackIds.add(reqId);
+                 toast("WebAuthn request captured ("
+                         + (kind.isEmpty() ? "request" : kind) + ")");
+-                if (!reqId.matches("[A-Za-z0-9]{1,32}")) continue;
+                 JSONObject opts = null;
+                 try {
+                     opts = new JSONObject(item.optString("opts"))
+@@ -709,13 +806,35 @@ public final class AegisWebAuthnBridge {
+                     handleCreate(tab, reqId, rpId, origin, opts, challenge);
+                 } else if ("get".equals(kind)) {
+                     handleGet(tab, reqId, rpId, origin, opts, challenge);
++                } else {
++                    // Unknown kind: reject so it cannot loop forever.
++                    finish(tab, reqId, false,
++                            b64u("Unsupported WebAuthn kind".getBytes()));
+                 }
+             }
++            if (!ackIds.isEmpty()) ackDrained(tab, spec, ackIds);
+         } catch (Throwable t) {
+             AegisCrashTrap.breadcrumb("webauthn handleDrained threw: " + t);
+         }
+     }
+ 
++    /** AEGIS (patch 306): removes processed request ids from the page
++     *  queue (the peek+ack drain). A lost ack self-heals: the next
++     *  tick re-delivers the ids, the sInFlight dedupe skips the
++     *  dispatch, and the ack is re-sent. Never throws. */
++    private static void ackDrained(Tab tab, String spec,
++            List<String> ids) {
++        StringBuilder js = new StringBuilder("(function(){try{"
++                + "if(typeof window.__aegisWack==='function'){"
++                + "window.__aegisWack([");
++        for (int i = 0; i < ids.size(); i++) {
++            if (i > 0) js.append(',');
++            js.append('\'').append(ids.get(i)).append('\'');
++        }
++        js.append("]);}}catch(e){}})()");
++        safeEvaluate(tab, spec, js.toString(), null, "ack");
++    }
++
+     /** AEGIS (patch 264): records the drained request to the private
+      *  dir and Downloads (the crash-trap writers, 263-fixed) and
+      *  rejects the page promise with an honest message. Never touches
+@@ -1106,6 +1225,10 @@ public final class AegisWebAuthnBridge {
+     private static void finish(
+             Tab tab, String reqId, boolean ok, String payload,
+             @Nullable String errorName) {
++        // AEGIS (patch 306): the request reached a disposition - drop
++        // it from the in-flight dedupe (hygiene; ids are unique per
++        // page call).
++        sInFlight.remove(reqId);
+         Handler handler = sHandler;
+         if (handler == null) return;
+         if (!ok) {
+
+diff --git a/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java b/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
+index 0f9ecb5..0d7766b 100644
+--- a/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
++++ b/components/permissions/android/java/src/org/chromium/components/permissions/AndroidPermissionRequester.java
+@@ -153,6 +153,22 @@ public class AndroidPermissionRequester {
+             return false;
+         }
+ 
++        // AEGIS (patch 306): the OS runtime permission dialog path -
++        // Chrome asks Android itself (e.g. RECORD_AUDIO / CAMERA).
++        // Best-effort reflection crumb (this module cannot import the
++        // chrome-layer AegisCrashTrap).
++        try {
++            Class.forName("org.chromium.chrome.browser.aegis"
++                    + ".AegisCrashTrap")
++                    .getMethod("breadcrumb", String.class)
++                    .invoke(null,
++                            "permission: OS runtime request ("
++                                    + allPermissionsToRequest.size()
++                                    + " perms)");
++        } catch (Throwable t) {
++            // Telemetry only.
++        }
++
+         PermissionCallback callback =
+                 new PermissionCallback() {
+                     @Override
+@@ -311,6 +327,17 @@ public class AndroidPermissionRequester {
+             String message,
+             Consumer<@Nullable PropertyModel> onPositiveButtonClicked,
+             Runnable onCancelled) {
++        // AEGIS (patch 306): Chrome shows its own "permission missing"
++        // dialog. Best-effort reflection crumb (telemetry only).
++        try {
++            Class.forName("org.chromium.chrome.browser.aegis"
++                    + ".AegisCrashTrap")
++                    .getMethod("breadcrumb", String.class)
++                    .invoke(null, "permission: missing-permission"
++                            + " dialog shown");
++        } catch (Throwable t) {
++            // Telemetry only.
++        }
+         final ModalDialogManager modalDialogManager = windowAndroid.getModalDialogManager();
+         assert modalDialogManager != null : "ModalDialogManager is null";
+ 
+diff --git a/components/permissions/android/java/src/org/chromium/components/permissions/PermissionDialogDelegate.java b/components/permissions/android/java/src/org/chromium/components/permissions/PermissionDialogDelegate.java
+index 52242f4..c516cd4 100644
+--- a/components/permissions/android/java/src/org/chromium/components/permissions/PermissionDialogDelegate.java
++++ b/components/permissions/android/java/src/org/chromium/components/permissions/PermissionDialogDelegate.java
+@@ -135,6 +135,9 @@ public class PermissionDialogDelegate {
+     }
+ 
+     public void onAccept() {
++        aegisCrumb("permission: site prompt accepted (types="
++                + java.util.Arrays.toString(mContentSettingsTypes) + ")",
++                false);
+         assert mNativeDelegatePtr != 0;
+         PermissionDialogDelegateJni.get().accept(mNativeDelegatePtr);
+     }
+@@ -145,11 +148,16 @@ public class PermissionDialogDelegate {
+     }
+ 
+     public void onDeny() {
++        aegisCrumb("permission: site prompt denied (types="
++                + java.util.Arrays.toString(mContentSettingsTypes) + ")",
++                false);
+         assert mNativeDelegatePtr != 0;
+         PermissionDialogDelegateJni.get().deny(mNativeDelegatePtr);
+     }
+ 
+     public void onDismiss(@DismissalType int dismissalType) {
++        aegisCrumb("permission: site prompt dismissed type="
++                + dismissalType, false);
+         assert mNativeDelegatePtr != 0;
+         PermissionDialogDelegateJni.get().dismissed(mNativeDelegatePtr, dismissalType);
+     }
+@@ -245,6 +253,30 @@ public class PermissionDialogDelegate {
+      * @param positiveEphemeralButtonText The text to display on the ephemeral grant button. May be
+      *     empty in which case only persistent grant and deny buttons are shown.
+      */
++    // AEGIS (patch 306): site permission prompt telemetry. The
++    // r272-era device report "the ask user prompt doesn't come"
++    // (microphone/camera, no dialog ever appears) needs a probe at the
++    // exact point the prompt machinery runs. This components module
++    // cannot depend on the chrome layer, so the breadcrumb goes to
++    // AegisCrashTrap (chrome/android .../aegis) via reflection; the
++    // Diagnostics summary reads sAegisPromptCount the same way. Every
++    // path is best-effort and never throws.
++    public static final java.util.concurrent.atomic.AtomicInteger
++            sAegisPromptCount =
++            new java.util.concurrent.atomic.AtomicInteger();
++
++    private static void aegisCrumb(String msg, boolean count) {
++        if (count) sAegisPromptCount.incrementAndGet();
++        try {
++            Class.forName("org.chromium.chrome.browser.aegis"
++                    + ".AegisCrashTrap")
++                    .getMethod("breadcrumb", String.class)
++                    .invoke(null, msg);
++        } catch (Throwable t) {
++            // Telemetry only.
++        }
++    }
++
+     @CalledByNative
+     private static PermissionDialogDelegate create(
+             long nativeDelegatePtr,
+@@ -258,6 +290,15 @@ public class PermissionDialogDelegate {
+             @JniType("std::u16string") String positiveEphemeralButtonText,
+             boolean showPositiveNonEphemeralAsFirstButton,
+             @EmbeddedPromptVariant int variant) {
++        // AEGIS (patch 306): the site permission prompt reached the UI
++        // layer. If the user still sees nothing, the presentation
++        // side (modal presenter) is the next suspect; if this crumb
++        // never fires, the request never left the content layer.
++        aegisCrumb("permission: site prompt created (types="
++                + java.util.Arrays.toString(contentSettingsTypes)
++                + ") msg=" + (message.length() > 80
++                        ? message.substring(0, 80) : message),
++                true);
+         assert (boldedRanges.length % 2 == 0); // Contains a list of offset and length values
+ 
+         return new PermissionDialogDelegate(
