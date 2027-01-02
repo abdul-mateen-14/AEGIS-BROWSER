@@ -253,6 +253,18 @@ portal finish.js 归一化上线：**
   APK）；装 r272 后 passkey sign-in 第一/第二次都要过（305 真 counter）；
   若再失败发 Diagnostics dump（trail + portal 行内状态双向定位）。302 头像/
   开关行、301 Aw Snap 归因验收不变。
+- **收口（2027-01-02 12:45-13:53Z）**：**portal deploy 53299275220 GREEN**
+  （57 s，patch 载体 apply + wrangler + 域名验证全过）—— 修复已上线；
+  **live 生产 login smoke（scripts/live_login_smoke.mjs，12/12 PASS）**：真实
+  注册 → 虚拟凭证注册（r271 同款 fmt=none attObj）→ **r271 raw wire 登录
+  200 ok** → 同 counter 重复登录 200 ok（strict 已锁死场景）→ patch-305 DER
+  wire 200 ok → 垃圾签名 4xx 行内报错 → 账号清理删除。**r272 verdict：run
+  53299293312 GREEN**（12:45:55Z → 13:49:30Z，64 min，java-only delta），
+  artifacts 全 live（APK zip 140.4 MB + r8-mapping 13 MB + settings-inventory
+  8 MB），release build-156.0.8078.79-r272 已 publish（APK 338,345,566 B）：
+  https://github.com/abdul-mateen-14/AEGIS-BROWSER/releases/tag/build-156.0.8078.79-r272 。
+  **用户下一步：r271 直接登录即可通；装 r272 后 passkey sign-in 第一/第二次
+  都应过（真 counter 持久化）。**
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
