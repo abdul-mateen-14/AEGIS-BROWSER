@@ -5,7 +5,7 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2027-01-02 (2) UTC（r271 设备证据：304 收口注册首次成功；登录失败 = 244 raw r||s 断言签名 vs @simplewebauthn 要 DER → patch 305 发航 r272 + portal finish.js 归一化）** — 设备证据 + 两侧修复。上一位：r269 设备证据闭环 + 304 发航 #271 + portal UX wave。
+> Last updated: **2027-01-02 (3) UTC（用户视频：passkey sign-in 无提示冻结 + mic/camera 提示缺失 → patch 306 发航 r273 + portal 307 wave；新发现 AEGIS-OS rust-ci 自动部署会冲掉 portal 修复，巡检 cron 已挂）**。上一位：r271 设备证据 + 305 发航 r272 + portal finish.js 归一化。
 > 解码 + R8 mapping 符号化钉死崩溃点。上一位：(3) r260 设备视频判定 + 295 发航 #261。
 
 ---
@@ -206,6 +206,15 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   "Passkeys: 2 registered"**（11/29 的 wE32295 仍在服务器）→ 再测 passkey
   sign-in；无论成败发 Diagnostics dump（browser 侧 crumbs + portal 行内状态会
   双向定位）。302 头像/开关行、301 Aw Snap 归因验收不变。
+
+**UPDATE 2027-01-02 (3) — 用户视频（r272 装机后 17:40Z）：passkey sign-in 无提示冻结 + mic/camera 提示缺失 → patch 306 发航 r273 + portal 307 wave + 部署冲突修复：**
+- **视频判定**：portal 已是新 UI（"Sign in with a passkey" + 状态框，12:46Z 部署），tap → /start 200 → `navigator.credentials.get` 的 promise **永不 settle**（无对话框、无错误、无跳转，静止 9 s+）。
+- **三层根因**：(1) 252 的 session-only arming——每次进程重启桥回到 disarmed，已存 passkey 无法响应登录（"saved but not working for logging" 主因）；(2) DRAIN_JS 读时清队——297/299 的 commit-window 守卫丢弃 drain RESULT 回调时页面队列已空，请求永久丢失（视频冻结的候选机制）；(3) mic/camera 提示在补丁银行里零接触（manifest 有 CAMERA+RECORD_AUDIO，PermissionDialogController+layouts 全在 APK dex/res），需设备侧事实分流。
+- **patch 306（r273，run 53337793394，18:16Z dispatch）**：persistent auto-arm（aegis_webauthn/auto_arm 默认 ON，开关变 kill switch + toast 文案更新）+ onBrowserResumed 自动恢复 + install() 真注入已开生态页（286 read-only toast 退役，catch-up 走 297 safeEvaluate）；drain 改 peek+ack（__aegisWack + sInFlight 去重 + shutdown 清理，丢 ack 自愈）；polyfill 45s pending 超时（可操作文案）；components/permissions 三点 reflection 遥测（site prompt create/accept/deny/dismiss、OS runtime request、missing-permission dialog）+ Diagnostics 增 "Site permission prompts since start: N"。
+- **portal 307 wave（aegis-id-portal.patch +83 行）**：45s race 超时（Aegis 开关指引文案）+ 拒绝原因透传（"No passkey for rpId" 等不再被吞成 "cancelled"）。验证：全 bank 重放 001-306 零失败 + 六文件逐字节一致 + javac-lite AUDIT CLEAN + portal suites 17/17 + 完整 patch 对 AEGIS-OS main 59a6e56 干净 apply + node --check。
+- **部署冲突（新发现，重大）**：AEGIS-OS rust-ci 的 deploy-aegis-id-portal job（main push 触发）直接部署**未打补丁**的 portal——12:46Z 的修复在 15:29/16:19/17:03/17:54Z 被 4 次 AEGIS-OS push（1fc2838→59a6e56）冲掉，raw finish.js 让 live 生产 raw-wire 登录再炸（"Too big integer"）。18:16Z 重部署 53337734238 GREEN，**live smoke 12/12 恢复**（raw wire 200 ×2 + DER wire + 垃圾签名 4xx）。巡检 cron 595071（9:00/16:00/23:00 PKT）自动重部署。**根治需用户在 AEGIS-OS 侧二选一**：把 portal patch 内容烘进 main（agent token 403 无写权）或停用 rust-ci 的 deploy-aegis-id-portal job。
+- **r273 verdict**：watchdog cron 595068（19:27Z 一查）；verdict + release 发布后补记于此。
+- r271/r272 release 曾在 rels 列表 API 中"消失"（tag URL 正常、可下载、download_count 正常增长），判定为列表 API 缓存怪象；r272 release 507666379 已重建并带 APK 338,345,566 B。
 
 **UPDATE 2027-01-02 (2) — r271 设备证据：304 收口（注册首次成功），登录被拒 =
 244 的 raw r||s 断言签名（@simplewebauthn 要 DER）→ patch 305 发航 r272 +
