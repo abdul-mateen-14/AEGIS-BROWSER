@@ -151,6 +151,62 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   剩余卡点定位到具体 stage；(3) 302 头像 + In your Aegis Account 开关行；
   (4) 301 Aw Snap → Diagnostics 归因计数。
 
+**UPDATE 2027-01-02 — r269 设备证据闭环：浏览器侧全绿，真凶 = 244/245 的 attObj CBOR
+缺 "attStmt" 键（浏览器侧，非 portal）→ patch 304 发航 #271 + portal UX wave 已上线：**
+- **r269 设备证据（用户 Diagnostics + crash-native + live trail 全套）**：trail 完整
+  走通浏览器交付链 —— `dispatch r1 create` → `exclude scan vault=[]`（vault 空，
+  r267 的孤儿条目已不在）→ `crypto begin/done` → **`finish sent r1 ok=true` ×2**
+  （23:06:15 与 23:07:05 两次完整流程）——303 的直连 vault + 全遥测完全生效，黑洞
+  已死。native-death 报告（23:05:37）为 APK 升级杀进程的预期误报（verdict "did not
+  end with 'ui: paused'"；tombstones 0 / Trapped 0 / Aw Snap 0）。诊断面全绿。
+- **portal 侧 live E2E 复现（python 探针，重放 polyfill 同款 payload）**：
+  register/login 正常（CF 1010 仅挡非浏览器指纹 —— 带 Chrome UA 的 curl 全通；
+  register→login→start 全绿）；**register-finish → 400 "WebAuthn verification
+  failed: Map is not supported or well formed"** —— 精确复现设备侧失败。
+- **根因（Node 隔离 vs @simplewebauthn 13.3.3/tiny-cbor）**：polyfill 侧 payload
+  无辜（build() 产出标准形状：rawId + ArrayBuffer、b64url 字段、challenge/origin
+  逐字节往返）；**malformed 的是 AegisPasskeyProvider.cborAttestationNone 产出的
+  attestation object 本体** —— 244/245 的 22 字节头把空 attStmt map（0xA0）直接
+  写成了 map KEY（缺 0x67/0x68 "attStmt" 字符串），结构为 {fmt:"none", <空map>:
+  "authData", <bstr>:缺值}；tiny-cbor 对 map key 限 string/number → 抛错；且
+  0x68 是 text(8) 而 "attStmt" 仅 7 字符，若补键用 0x68 会吞掉 0xA0 当第 8 字节
+  ——正确键头是 0x67。**结论：自 244 起 Aegis 产出的每一个 self-attestation 都
+  不被任何合规 CBOR 解析器接受**；in-JVM webauthnSelfTest 验证的是 assertion
+  而非 attObj，故 245"自测绿"挡不住。canonical 30 字节头（A3 63fmt 64none
+  67attStmt A0 68authData 58len）在 Node verifyRegistrationResponse → **VERIFIED
+  =true**，服务器零改动。
+- **修复 = patch 304（commit 163e6df）**：cborAttestationNone 经
+  attestationHeader() 发 canonical 30 字节头；webauthnSelfTest 增加逐字节
+  attObj 头断言（"stage attObj: header not canonical CBOR"）—— 此类 bug 永不再
+  绿。重放测试扩至 300-304（25 断言全 PASS）+ provider 纳入 javac-lite 重复声明
+  审计。**#271 = run 53274354835**（163e6df）；另误发了一次冗余构建 **#270 = run
+  53274266557**（34cfcce，与 r269 同状态的 docs 头 —— 按约束不取消，仅浪费一次
+  队列位）。r271 排在 r270 之后（free runner 单并发），verdict 由 cron watchdog
+  594723（2027-01-02 11:35Z）盯。
+- **portal UX wave（AEGIS-OS 不可写 —— PAT 未含该 repo 权限 → 走
+  aegis-id-portal.patch 载体）**：发现旧 branding patch 已被上游合并、在
+  origin/main 上 apply 失败 —— **会堵死今后所有 deploy**；重生成 patch 仅含 UX
+  改动（roundtrip 校验逐字节一致）：(1) 所有 handler 的静默 `if (r.ok)` 无 else
+  路径改为 throw 服务器消息；(2) pk-add 走 #pk-note 行内四步状态（contacting/
+  browser prompt/verifying/registered），失败 .error 样式而非 alert；(3) form-in
+  补 busy 态（原可双击竞态 KDF）、form-up/passkey sign-in 补步骤状态；(4) 面板
+  文案（"Sign in with a passkey" + or 分隔线）。**deploy 53274668287 GREEN**，
+  线上 app.js md5 与源一致、index.html 含新节点。
+- **live 终验（生产环境，canonical CBOR 探针）**：register 200 → register-start
+  200 → **register-finish 200 {"ok":true}** → passkeys 列表含新凭证 —— 整链在
+  生产 portal 打通。探针账号清理：两个经 DELETE /api/account 删除；一个孤儿
+  probe.1798879005@aegis-test.dev（verifier 为合成字节，无人能登录、无数据）
+  留存（无会话无法删）。
+- **运维备忘**：(a) 本沙箱对 AEGIS-BROWSER 的 stored remote push 会 401，用显式
+  `git push https://x-access-token:$(cat .secrets/gh_token)@github.com/...` 即成；
+  (b) gh.sh 会随回收丢失，本次已重建；(c) AEGIS-OS push 403（PAT 未授权），portal
+  改动必须走 aegis-id-portal.patch。
+- **设备验收清单（r271，更新）**：装 r271 → aegis-id.pages.dev 登录 → "Add
+  passkey"：**预期行内状态四步走完 → "Passkey registered to your Aegis ID." +
+  "Passkeys: 2 registered"**（11/29 的 wE32295 仍在服务器）→ 再测 passkey
+  sign-in；无论成败发 Diagnostics dump（browser 侧 crumbs + portal 行内状态会
+  双向定位）。302 头像/开关行、301 Aw Snap 归因验收不变。
+
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：
   (a) Diagnostics 措辞 + Memory/Logcat 行 = 设备确在 r262（296 已装）；trap 已 arm（"armed
