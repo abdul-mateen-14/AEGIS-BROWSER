@@ -5,7 +5,7 @@
 > trust the file, then verify against GitHub API. Update this file + commit + push after
 > EVERY working pass so a context loss or sandbox recycle never loses state.
 >
-> Last updated: **2026-12-31 (2) UTC (r264 device dump 诊断：passkey 永不工作 = handleDrained JSON 双重编码实锤；watchdog 三份假报 = 子进程 arm 读共享 trail；wave 300-302 发航 APK #265)** — user diagnostics + fixes
+> Last updated: **2027-01-02 (2) UTC（r271 设备证据：304 收口注册首次成功；登录失败 = 244 raw r||s 断言签名 vs @simplewebauthn 要 DER → patch 305 发航 r272 + portal finish.js 归一化）** — 设备证据 + 两侧修复。上一位：r269 设备证据闭环 + 304 发航 #271 + portal UX wave。
 > 解码 + R8 mapping 符号化钉死崩溃点。上一位：(3) r260 设备视频判定 + 295 发航 #261。
 
 ---
@@ -206,6 +206,53 @@ bank/artifact outcome). Run logs: `scripts/job_<job_id>.log` when saved, else fe
   "Passkeys: 2 registered"**（11/29 的 wE32295 仍在服务器）→ 再测 passkey
   sign-in；无论成败发 Diagnostics dump（browser 侧 crumbs + portal 行内状态会
   双向定位）。302 头像/开关行、301 Aw Snap 归因验收不变。
+
+**UPDATE 2027-01-02 (2) — r271 设备证据：304 收口（注册首次成功），登录被拒 =
+244 的 raw r||s 断言签名（@simplewebauthn 要 DER）→ patch 305 发航 r272 +
+portal finish.js 归一化上线：**
+- **r271 verdict（watchdog 594723）**：run 53274354835 GREEN（排队 88 min 在
+  r270 docs 头之后，build 窗口正常）；三 artifacts 全 live（APK zip 140.4 MB +
+  r8-mapping 13 MB + settings-inventory 8 MB）；release
+  build-156.0.8078.79-r271 已 publish（APK 338,346,018 B）。
+- **r271 设备证据（用户截图 ×2 + live trail 2027-01-02 17:19-17:21 GMT+05:00）**：
+  (1) "Add passkey" → **Passkeys 2 registered**（lIO88a4QLc 1/2/2027 +
+  wE32295cqm 11/29/2026）—— **patch 304 收口：自 244 起没有凭证注册成功过，
+  今天第一次**；trail r1 create 全绿（dispatch → exclude scan vault=[] → crypto
+  begin/done → finish sent r1 ok=true）。(2) **登录失败**：portal 行内报
+  "WebAuthn verification failed: Data does not match to ECDSASigValue ASN1
+  schema"；trail r2/r3 get → finish sent ok=true ×2 —— 浏览器交付仍全绿，
+  失败点移到 portal 验签。
+- **根因（Node 逐字节复现 @simplewebauthn 13.3.3）**：244 的 getAssertion 把
+  签名经 derToRawSignature 转成 raw r||s 64 字节，但 WebAuthn L2 与
+  @simplewebauthn 13.x 要求 ASN.1 DER ECDSA-Sig-Value —— 库在
+  unwrapEC2Signature 先 AsnParser.parse(signature, ECDSASigValue)，raw 字节
+  必炸（同一调用点，文案随字节形态变化：设备侧 "Data does not match to
+  ECDSASigValue ASN1 schema"、探针侧 "Too big integer"）。**注册从未触发过
+  该路径**（fmt=none 无 attStmt 可验）—— 断言是 portal 验的第一个签名。
+  附加雷：244 的 signCount 恒为 1，strict RP 第二次登录必拒（"Response
+  counter value 1 was lower than expected 1"，Node 已证）。
+- **修复（两侧）**：
+  - **portal finish.js（AEGIS-OS push 403 → aegis-id-portal.patch 载体；
+    本地 AEGIS-OS 64cbd73 提交供 diff）**：(1) 64 字节签名 rawToDer 归一化后
+    再验（DER 原生穿透，两代浏览器通吃）；(2) 验签 credential.counter=0 放开
+    克隆检测（软件 vault：r271 恒 1、vault 导入/同步会重置设备侧计数，strict
+    会锁死第二次登录），DB 存 max(stored, newCounter) 高水位。端点级验证
+    （真实 onRequestPost + mock D1，scripts/finish_endpoint_test.mjs）：r271
+    raw wire 200 ok ×2（含同 counter 重复登录）、patch-305 DER wire 200 ok、
+    未知凭证 401；既有 17 个单测全绿。
+  - **browser patch 305（发航 r272）**：getAssertion 发 java.security 原生 DER
+    （去掉 derToRawSignature 转换）+ 接收调用方 signCount（authData[33..36]
+    大端编码）；vault Entry 增 counter 字段 + bumpCounter() 直写（303 规则：
+    passkey 路径禁共享 executor 绕行）；bridge get 路径 assert counter+1、
+    finish 后补 bump（交付路径零磁盘 IO，失败仅 crumb）；webauthnSelfTest
+    断言 signCount 编码 + DER 形状 + 直验（"stage signCount: not bumped" /
+    "stage signature: not DER"）。
+- **验证**：重放测试扩至 300-305（CI 同款 apply 全绿 + 305 断言 12 项 PASS）；
+  javac-lite 审计纳入 AegisPasskeyProvider → AUDIT CLEAN；Node 端点矩阵如上。
+- **设备验收清单（r272）**：portal 归一化上线后 **r271 即可登录**（无需等新
+  APK）；装 r272 后 passkey sign-in 第一/第二次都要过（305 真 counter）；
+  若再失败发 Diagnostics dump（trail + portal 行内状态双向定位）。302 头像/
+  开关行、301 Aw Snap 归因验收不变。
 
 **UPDATE 2026-12-31 — 崩溃真凶钉死（native tombstone + R8 mapping）+ 297/298 发航 #263：**
 - **决定性证据链（用户 r262 设备 Diagnostics 全文 + 上传的 aegis-live-trail.txt）**：

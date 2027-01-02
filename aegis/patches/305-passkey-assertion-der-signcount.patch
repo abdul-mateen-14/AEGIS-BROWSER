@@ -1,0 +1,245 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+index b103745..2a95af9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPasskeyProvider.java
+@@ -5,8 +5,8 @@ package org.chromium.chrome.browser.aegis;
+ // AuthenticatorImpl to the AegisPwVault) must rely on:
+ //   - P-256 (secp256r1) keypair generation;
+ //   - COSE_Key ES256 public-key encoding (WebAuthn wire format, CBOR);
+-//   - DER -> raw r||s ECDSA conversion (java.security emits ASN.1 DER,
+-//     WebAuthn assertions need raw);
++//   - DER -> raw r||s ECDSA conversion (kept for export tooling; the
++//     assertion wire format itself is DER since patch 305);
+ //   - raw -> DER re-encoding for verification round-trips;
+ //   - selfTest() proves the whole chain on the device and is surfaced
+ //     on the Passwords page.
+@@ -209,13 +209,21 @@ public final class AegisPasskeyProvider {
+ 
+     /**
+      * Wave-2 getAssertion: the webauthn.get response - authData (UP|UV,
+-     * signCount bumped) and the raw r||s ECDSA signature over
+-     * authData || SHA256(clientDataJSON), exactly what a relying party
+-     * (and wave-3 routing) verifies.
++     * caller-supplied signCount) and the ASN.1 DER ECDSA signature over
++     * authData || SHA256(clientDataJSON), the form WebAuthn L2 mandates
++     * and every relying party verifies. AEGIS (patch 305): two wire
++     * fixes. The signature ships as java.security's native DER - 244
++     * converted it to raw r||s, but DER is the spec format and
++     * @simplewebauthn parses ECDSASigValue first, so every raw-signature
++     * assertion died with "Data does not match to ECDSASigValue ASN1
++     * schema" before any crypto ran (the r271 sign-in blocker). And the
++     * signCount is a real bump the caller persists in the vault instead
++     * of a hardcoded 1 - a constant counter fails any strict RP on the
++     * second login.
+      */
+     public static org.json.JSONObject getAssertion(String rpId,
+             String origin, byte[] challenge, String credentialId,
+-            byte[] pkcs8PrivateKey)
++            byte[] pkcs8PrivateKey, int signCount)
+             throws java.security.GeneralSecurityException,
+                    org.json.JSONException {
+         java.security.PrivateKey key = java.security.KeyFactory
+@@ -225,7 +233,10 @@ public final class AegisPasskeyProvider {
+         byte[] authData = new byte[37];
+         System.arraycopy(sha256(utf8(rpId)), 0, authData, 0, 32);
+         authData[32] = 0x05;                 // UP | UV
+-        authData[36] = 0x01;                 // signCount 1
++        authData[33] = (byte) (signCount >>> 24);
++        authData[34] = (byte) (signCount >>> 16);
++        authData[35] = (byte) (signCount >>> 8);
++        authData[36] = (byte) signCount;     // signCount, big-endian
+         String clientData = new org.json.JSONObject()
+                 .put("type", "webauthn.get")
+                 .put("challenge", b64url(challenge))
+@@ -242,8 +253,7 @@ public final class AegisPasskeyProvider {
+                 .put("credentialId", credentialId)
+                 .put("authData", b64url(authData))
+                 .put("clientDataJSON", b64url(clientBytes))
+-                .put("signature",
+-                        b64url(derToRawSignature(signer.sign())));
++                .put("signature", b64url(signer.sign()));
+     }
+ 
+     /**
+@@ -291,8 +301,9 @@ public final class AegisPasskeyProvider {
+     /**
+      * Wave-2 proof: the full makeCredential -> getAssertion -> verify
+      * loop checked against the wire rules (rpIdHash matches the rpId,
+-     * clientData type is webauthn.get, signature is raw 64-byte and the
+-     * paired public key accepts it). Returns "" or the failing stage.
++     * clientData type is webauthn.get, signCount is encoded big-endian,
++     * the signature is DER ECDSA-Sig-Value and the paired public key
++     * accepts it). Returns "" or the failing stage.
+      */
+     public static String webauthnSelfTest() {
+         try {
+@@ -322,7 +333,7 @@ public final class AegisPasskeyProvider {
+             org.json.JSONObject assertion = getAssertion("am.infy.uk",
+                     "https://am.infy.uk", challenge,
+                     created.getString("credentialId"),
+-                    b64decode(created.getString("privateKey")));
++                    b64decode(created.getString("privateKey")), 42);
+             java.security.PublicKey publicKey = java.security.KeyFactory
+                     .getInstance("EC").generatePublic(
+                             new java.security.spec.X509EncodedKeySpec(
+@@ -342,15 +353,23 @@ public final class AegisPasskeyProvider {
+                     .contains("webauthn.get")) {
+                 return "stage clientData: wrong type";
+             }
+-            if (signature.length != 64) {
+-                return "stage signature: not raw 64 bytes";
++            int sentCount = ((authData[33] & 0xFF) << 24)
++                    | ((authData[34] & 0xFF) << 16)
++                    | ((authData[35] & 0xFF) << 8)
++                    | (authData[36] & 0xFF);
++            if (sentCount != 42) {
++                return "stage signCount: not bumped";
++            }
++            if (signature.length < 8 || signature[0] != 0x30
++                    || signature[2] != 0x02) {
++                return "stage signature: not DER";
+             }
+             java.security.Signature verifier =
+                     java.security.Signature.getInstance("SHA256withECDSA");
+             verifier.initVerify(publicKey);
+             verifier.update(authData);
+             verifier.update(sha256(clientBytes));
+-            if (!verifier.verify(rawToDerSignature(signature))) {
++            if (!verifier.verify(signature)) {
+                 return "stage verify: assertion rejected";
+             }
+             return "";
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
+index 1340fa4..077a864 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisPwVault.java
+@@ -67,9 +67,19 @@ public final class AegisPwVault {
+         public final String secret;
+         public final String note;
+         public final long updatedMs;
++        /** AEGIS (patch 305): the last signCount this device asserted.
++         *  0 for never-used or legacy entries; bumped after every
++         *  successful getAssertion and persisted via bumpCounter. */
++        public final int counter;
+ 
+         Entry(String id, String origin, String username, String credentialId,
+                 String secret, String note, long updatedMs) {
++            this(id, origin, username, credentialId, secret, note,
++                    updatedMs, 0);
++        }
++
++        Entry(String id, String origin, String username, String credentialId,
++                String secret, String note, long updatedMs, int counter) {
+             this.id = id;
+             this.origin = origin;
+             this.username = username;
+@@ -77,6 +87,7 @@ public final class AegisPwVault {
+             this.secret = secret;
+             this.note = note;
+             this.updatedMs = updatedMs;
++            this.counter = counter;
+         }
+ 
+         JSONObject toJson() throws Exception {
+@@ -87,14 +98,15 @@ public final class AegisPwVault {
+                     .put("credential_id", credentialId)
+                     .put("secret", secret)
+                     .put("note", note)
+-                    .put("updated_ms", updatedMs);
++                    .put("updated_ms", updatedMs)
++                    .put("counter", counter);
+         }
+ 
+         static Entry fromJson(JSONObject o) {
+             return new Entry(o.optString("id"), o.optString("origin"),
+                     o.optString("username"), o.optString("credential_id"),
+                     o.optString("secret"), o.optString("note"),
+-                    o.optLong("updated_ms"));
++                    o.optLong("updated_ms"), o.optInt("counter"));
+         }
+     }
+ 
+@@ -205,6 +217,31 @@ public final class AegisPwVault {
+         }
+     }
+ 
++    /**
++     * AEGIS (patch 305): persists the signCount after a successful
++     * assertion. A direct synchronized write (the patch-303 rule: no
++     * detours through the shared executor on the passkey path). Best
++     * effort - returns false when the entry is gone, and the caller
++     * treats any throw as non-fatal (the RP-side counter check is
++     * relaxed, so a skipped bump costs nothing but monotonicity).
++     */
++    public boolean bumpCounter(String id, int counter) throws Exception {
++        synchronized (mLock) {
++            JSONArray arr = readVault();
++            boolean hit = false;
++            for (int i = 0; i < arr.length(); i++) {
++                JSONObject cur = arr.getJSONObject(i);
++                if (id.equals(cur.optString("id"))) {
++                    cur.put("counter", counter);
++                    cur.put("updated_ms", System.currentTimeMillis());
++                    hit = true;
++                }
++            }
++            if (hit) writeVault(arr);
++            return hit;
++        }
++    }
++
+     // ---------------------------------------------------------------- sync
+ 
+     /** The whole vault as one sync payload object. */
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+index 184a62e..5328701 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/aegis/AegisWebAuthnBridge.java
+@@ -982,11 +982,21 @@ public final class AegisWebAuthnBridge {
+                                             + " this device?",
+                                     () -> safeExec(() -> {
+                                         try {
++                                            // AEGIS (patch 305): a real
++                                            // per-credential signCount -
++                                            // entry.counter is the last
++                                            // value asserted, the wire
++                                            // carries counter+1. A
++                                            // constant 1 (244) fails any
++                                            // strict RP on the second
++                                            // login.
+                                             JSONObject res = AegisPasskeyProvider
+                                                     .getAssertion(rpId,
+                                                             origin, challenge,
+                                                             entry.credentialId,
+-                                                            key);
++                                                            key,
++                                                            entry.counter
++                                                                    + 1);
+                                             String userHandle = "";
+                                             if (entry.note != null
+                                                     && entry.note.startsWith(
+@@ -1018,6 +1028,24 @@ public final class AegisWebAuthnBridge {
+                                                     .put("type", "public-key")
+                                                     .put("response", response)
+                                                     .toString().getBytes()));
++                                            // AEGIS (patch 305): persist
++                                            // the bumped signCount. After
++                                            // finish on purpose - the
++                                            // delivery path stays free of
++                                            // disk IO, and a skipped bump
++                                            // is harmless (the RP-side
++                                            // counter check is relaxed).
++                                            try {
++                                                new AegisPwVault(sActivity)
++                                                        .bumpCounter(
++                                                                entry.id,
++                                                                entry.counter
++                                                                        + 1);
++                                            } catch (Throwable bt) {
++                                                AegisCrashTrap.breadcrumb(
++                                                        "webauthn: bump threw: "
++                                                                + bt);
++                                            }
+                                         } catch (Throwable t) {
+                                             finish(tab, reqId, false,
+                                                     b64u(String.valueOf(t)
